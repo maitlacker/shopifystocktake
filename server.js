@@ -10976,10 +10976,16 @@ app.get('/api/roster/me', requireAuth, async (req, res) => {
     const emp = emps[0] || null;
     const today = brisbaneToday();
     const until = addDays(today, 70);
+    // Match by email OR by this person's employee record — rows saved under an
+    // email that was later corrected on the staff record stay visible to them.
+    // DISTINCT ON keeps one row per date, preferring the current-email row.
     const { rows: avail } = await pool.query(
-      `SELECT date, available, note, status, start_time, end_time FROM warehouse_availability
-       WHERE LOWER(wms_email)=LOWER($1) AND date >= $2 AND date <= $3 ORDER BY date`,
-      [email, isoDate(today), isoDate(until)]);
+      `SELECT DISTINCT ON (date) date, available, note, status, start_time, end_time
+       FROM warehouse_availability
+       WHERE (LOWER(wms_email)=LOWER($1) OR employee_id=$4::int)
+         AND date >= $2 AND date <= $3
+       ORDER BY date, (LOWER(wms_email)=LOWER($1)) DESC, updated_at DESC`,
+      [email, isoDate(today), isoDate(until), emp ? emp.id : null]);
     res.json({
       employee: emp,
       isCasualWarehouse: Boolean(emp && emp.is_casual && emp.is_warehouse && emp.is_active),
@@ -11056,9 +11062,9 @@ app.get('/api/roster/pending', requireAuth, async (req, res) => {
     const weekStart = nextWeekMonday(brisbaneToday());
     const weekEnd = addDays(weekStart, 6);
     const { rows } = await pool.query(
-      `SELECT COUNT(*)::int AS n FROM warehouse_availability
-       WHERE LOWER(wms_email)=LOWER($1) AND date >= $2 AND date <= $3`,
-      [email, isoDate(weekStart), isoDate(weekEnd)]);
+      `SELECT COUNT(DISTINCT date)::int AS n FROM warehouse_availability
+       WHERE (LOWER(wms_email)=LOWER($1) OR employee_id=$4::int) AND date >= $2 AND date <= $3`,
+      [email, isoDate(weekStart), isoDate(weekEnd), emp.id]);
     res.json({ pendingDays: Math.max(0, 7 - rows[0].n), weekStart: isoDate(weekStart) });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -11263,6 +11269,112 @@ app.post('/api/roster/shifts/override', requireAuth, requireRosterAdmin, async (
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// GET /api/roster/diagnose?q=name-or-email — Roster Doctor (roster admins).
+// Availability rows are keyed by email; staff emails get corrected and records
+// duplicated, which strands rows under an email the casual's login no longer
+// matches. This shows every row for a person across ALL emails so stranded
+// approved shifts are visible, with a merge path (heal-emails below).
+app.get('/api/roster/diagnose', requireAuth, requireRosterAdmin, async (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  if (q.length < 2) return res.status(400).json({ error: 'q (part of a name or email) is required' });
+  try {
+    const { rows: emps } = await pool.query(`
+      SELECT id, first_name, last_name, wms_email, is_casual, is_warehouse, is_active
+      FROM leave_employees
+      WHERE LOWER(COALESCE(first_name,'') || ' ' || COALESCE(last_name,'')) LIKE $1
+         OR LOWER(COALESCE(wms_email,'')) LIKE $1
+      ORDER BY id`, [`%${q}%`]);
+    const ids = emps.map(e => e.id);
+    const emails = emps.map(e => (e.wms_email || '').toLowerCase()).filter(Boolean);
+    const { rows: avail } = await pool.query(`
+      SELECT employee_id, wms_email, date, available, status, start_time, end_time,
+             updated_at, approved_by
+      FROM warehouse_availability
+      WHERE (employee_id = ANY($1::int[])
+             OR LOWER(wms_email) = ANY($2::text[])
+             OR LOWER(wms_email) LIKE $3)
+        AND date >= CURRENT_DATE - 14
+      ORDER BY LOWER(wms_email), date`,
+      [ids.length ? ids : [0], emails.length ? emails : [''], `%${q}%`]);
+
+    const currentEmails = new Set(emails);
+    const groups = new Map();
+    for (const a of avail) {
+      const k = (a.wms_email || '').toLowerCase();
+      if (!groups.has(k)) groups.set(k, { email: k, rows: [] });
+      groups.get(k).rows.push({
+        date: isoDate(new Date(a.date)),
+        available: a.available,
+        status: a.status,
+        start: a.start_time ? String(a.start_time).slice(0, 5) : null,
+        end: a.end_time ? String(a.end_time).slice(0, 5) : null,
+        employeeId: a.employee_id,
+        approvedBy: a.approved_by || null,
+      });
+    }
+    res.json({
+      query: q,
+      employees: emps.map(e => ({
+        id: e.id,
+        name: `${e.first_name || ''} ${e.last_name || ''}`.trim(),
+        email: (e.wms_email || '').toLowerCase(),
+        casual: e.is_casual, warehouse: e.is_warehouse, active: e.is_active,
+      })),
+      groups: [...groups.values()].map(g => ({
+        ...g,
+        // false = these rows are INVISIBLE to the casual's My Availability page
+        // and to the roster calendar, because no current staff email matches
+        matchesCurrentStaffEmail: currentEmails.has(g.email),
+        approvedCount: g.rows.filter(r => r.available && r.status === 'approved').length,
+      })),
+    });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /api/roster/heal-emails — move availability rows from a stranded email
+// to a staff member's current email. Body: { from_email, to_email }
+// Collisions (both emails answered the same date): the approved row wins,
+// otherwise the most recently updated one.
+app.post('/api/roster/heal-emails', requireAuth, requireRosterAdmin, async (req, res) => {
+  const from = String(req.body.from_email || '').trim().toLowerCase();
+  const to = String(req.body.to_email || '').trim().toLowerCase();
+  if (!from || !to || from === to) return res.status(400).json({ error: 'from_email and to_email (different) required' });
+  try {
+    const { rows: emps } = await pool.query(
+      `SELECT id FROM leave_employees WHERE LOWER(wms_email)=$1 AND is_active LIMIT 1`, [to]);
+    if (!emps.length) return res.status(400).json({ error: `No active staff record has the email ${to} — fix the staff record first (Leave Admin)` });
+    const empId = emps[0].id;
+
+    // Resolve date collisions first
+    const { rows: coll } = await pool.query(`
+      SELECT a.id AS from_id, b.id AS to_id, a.date,
+             (a.available AND a.status='approved') AS from_approved,
+             (b.available AND b.status='approved') AS to_approved,
+             a.updated_at AS from_up, b.updated_at AS to_up
+      FROM warehouse_availability a
+      JOIN warehouse_availability b ON b.date = a.date AND LOWER(b.wms_email) = $2
+      WHERE LOWER(a.wms_email) = $1`, [from, to]);
+    let collisionsKeptFrom = 0, collisionsKeptTo = 0;
+    for (const c of coll) {
+      const keepFrom = c.from_approved !== c.to_approved
+        ? c.from_approved
+        : new Date(c.from_up) > new Date(c.to_up);
+      if (keepFrom) {
+        await pool.query('DELETE FROM warehouse_availability WHERE id=$1', [c.to_id]);
+        collisionsKeptFrom++;
+      } else {
+        await pool.query('DELETE FROM warehouse_availability WHERE id=$1', [c.from_id]);
+        collisionsKeptTo++;
+      }
+    }
+    const { rowCount: moved } = await pool.query(`
+      UPDATE warehouse_availability SET wms_email=$1, employee_id=$2, updated_at=NOW()
+      WHERE LOWER(wms_email)=$3`, [to, empId, from]);
+    console.log(`[roster] heal-emails ${from} → ${to} by ${req.user.email}: moved ${moved}, collisions from/to ${collisionsKeptFrom}/${collisionsKeptTo}`);
+    res.json({ ok: true, moved, collisionsKeptFrom, collisionsKeptTo });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // GET /api/roster/reminder-log — recent reminder emails (roster admins)
 app.get('/api/roster/reminder-log', requireAuth, requireRosterAdmin, async (req, res) => {
   const days = Math.min(Math.max(parseInt(req.query.days) || 30, 1), 365);
@@ -11383,7 +11495,9 @@ async function missingDaysNextWeek(email) {
   const weekEnd = addDays(weekStart, 6);
   const { rows: have } = await pool.query(
     `SELECT date FROM warehouse_availability
-     WHERE LOWER(wms_email)=LOWER($1) AND date >= $2 AND date <= $3`,
+     WHERE (LOWER(wms_email)=LOWER($1)
+            OR employee_id = (SELECT id FROM leave_employees WHERE LOWER(wms_email)=LOWER($1) LIMIT 1))
+       AND date >= $2 AND date <= $3`,
     [email, isoDate(weekStart), isoDate(weekEnd)]);
   const answered = new Set(have.map(r => isoDate(new Date(r.date))));
   const missing = [];

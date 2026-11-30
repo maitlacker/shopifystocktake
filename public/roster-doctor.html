@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Roster Doctor — The Self Styler WMS</title>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .rd-wrap { max-width: 980px; margin: 0 auto; padding: 20px 16px 60px; }
+    .rd-wrap h1 { margin: 0 0 4px; font-size: 1.35rem; }
+    .rd-sub { color: #64748b; font-size: 0.85rem; margin: 0 0 16px; max-width: 760px; }
+    .rd-search { display: flex; gap: 8px; margin-bottom: 18px; }
+    .rd-search input { padding: 9px 12px; border: 1.5px solid #e2e8f0; border-radius: 8px;
+                       font-size: 0.9rem; flex: 1; max-width: 340px; }
+    .rd-search button { padding: 9px 18px; border: none; background: #4f46e5; color: #fff;
+                        border-radius: 8px; font-weight: 700; cursor: pointer; }
+    .rd-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px;
+               padding: 14px 16px; margin-bottom: 14px; }
+    .rd-card h2 { margin: 0 0 8px; font-size: 0.95rem; color: #334155; }
+    .rd-emp { font-size: 0.84rem; padding: 4px 0; color: #1e293b; }
+    .rd-pill { display: inline-block; font-size: 0.66rem; font-weight: 800; border-radius: 999px;
+               padding: 1px 8px; margin-left: 5px; vertical-align: middle; }
+    .rd-ok   { background: #dcfce7; color: #15803d; }
+    .rd-bad  { background: #fee2e2; color: #b91c1c; }
+    .rd-grey { background: #f1f5f9; color: #64748b; }
+    .rd-day { display: inline-block; font-size: 0.74rem; font-weight: 600; border-radius: 7px;
+              padding: 2px 8px; margin: 2px 3px 2px 0; border: 1px solid #e2e8f0; color: #334155; }
+    .rd-day.approved { background: #dcfce7; border-color: #86efac; color: #15803d; }
+    .rd-day.pending  { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+    .rd-day.declined { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; text-decoration: line-through; }
+    .rd-day.out      { background: #f8fafc; color: #94a3b8; }
+    .rd-heal { margin-top: 10px; }
+    .rd-heal select, .rd-heal button { padding: 7px 12px; border-radius: 8px; font-weight: 700;
+               font-size: 0.8rem; border: 1.5px solid #e2e8f0; }
+    .rd-heal button { background: #16a34a; color: #fff; border: none; cursor: pointer; margin-left: 6px; }
+    .rd-msg { color: #64748b; font-size: 0.86rem; padding: 20px 0; }
+  </style>
+</head>
+<body>
+  <header></header>
+  <div class="rd-wrap">
+    <h1>🩺 Roster Doctor</h1>
+    <p class="rd-sub">
+      Finds every warehouse-availability entry for a person <b>across all emails</b> (last 2 weeks
+      onward). Staff see only entries under their current login email — entries stranded under an
+      old or duplicate email show here with a red tag and can be merged across in one click.
+    </p>
+    <div class="rd-search">
+      <input id="rd-q" placeholder="Name or email, e.g. nakei" onkeydown="if(event.key==='Enter')diagnose()" />
+      <button onclick="diagnose()">Diagnose</button>
+    </div>
+    <div id="rd-out" class="rd-msg">Search for a casual staff member to begin.</div>
+  </div>
+  <script src="roster-doctor.js"></script>
+  <script src="nav.js"></script>
+</body>
+</html>

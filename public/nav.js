@@ -109,6 +109,7 @@
         { label: 'Weekly Pulse',   href: '/weekly-pulse.html' },
         { label: 'Packing Report', href: '/packing-report.html' },
         { label: 'Leave Admin',    href: '/leave-admin.html' },
+        { label: 'Roster Doctor',  href: '/roster-doctor.html' },
         { label: 'Staff Documents', href: '/staff-docs-admin.html', restrict: ['accounts@theselfstyler.com'] },
         { label: 'Manage Syncs',   href: '/syncing.html' },
       ],
