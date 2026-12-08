@@ -51,7 +51,7 @@ async function gatherData() {
 
   const [campaigns, campaignsPrev, channels, termsTop, termsWasted,
          assetGroups, customerSplit, pmaxTerms, pmaxCoverage,
-         shopify, shopifyPrev, meta, stockValue] = await Promise.all([
+         shopify, shopifyPrev, meta, stockValue, pushList] = await Promise.all([
     q(`SELECT campaign_id, MAX(campaign_name) AS name,
               SUM(cost)::float AS cost, SUM(clicks)::int AS clicks,
               SUM(impressions)::bigint AS impressions,
@@ -115,6 +115,30 @@ async function gatherData() {
        FROM meta_ads_daily WHERE date >= CURRENT_DATE - 30::int`),
     q(`SELECT total_rrp::float, total_cost::float FROM stock_value_history
        ORDER BY date DESC LIMIT 1`),
+    // Push candidates: deep-stock, high-margin products worth extra ad pressure
+    q(`SELECT mp.product_id, mp.title, mp.total_inventory AS stock,
+              ROUND(AVG((mt.sell_price - mt.cost_price) / NULLIF(mt.sell_price, 0)) * 100)::int AS margin_pct,
+              COALESCE(MAX(s.units_30d), 0)::int AS units_30d,
+              COALESCE(MAX(cw.carts), 0)::int    AS carts_14d
+       FROM metafield_products mp
+       LEFT JOIN margin_tags mt ON mt.product_id = mp.product_id
+            AND mt.cost_price > 0 AND mt.sell_price > 0
+       LEFT JOIN (SELECT product_id, SUM(quantity)::int AS units_30d
+                  FROM shopify_order_lines
+                  WHERE created_at >= NOW() - INTERVAL '30 days' AND NOT cancelled
+                  GROUP BY product_id) s ON s.product_id = mp.product_id
+       LEFT JOIN (SELECT ccl.product_id, COUNT(DISTINCT ccl.checkout_id)::int AS carts
+                  FROM cart_checkout_lines ccl
+                  JOIN cart_checkouts cc ON cc.id = ccl.checkout_id
+                  WHERE cc.updated_at >= NOW() - INTERVAL '14 days'
+                  GROUP BY ccl.product_id) cw ON cw.product_id = mp.product_id
+       WHERE mp.status = 'active'
+         AND mp.total_inventory >= 30
+         AND mp.title NOT ILIKE '%x-redo%'
+       GROUP BY mp.product_id, mp.title, mp.total_inventory
+       ORDER BY mp.total_inventory *
+                COALESCE(AVG((mt.sell_price - mt.cost_price) / NULLIF(mt.sell_price, 0)), 0.5) DESC
+       LIMIT 25`),
   ]);
 
   // Live current settings (budgets, tROAS, status) straight from the API
@@ -126,7 +150,7 @@ async function gatherData() {
   }
 
   return { campaigns, campaignsPrev, channels, termsTop, termsWasted,
-           assetGroups, customerSplit, pmaxTerms, pmaxCoverage, liveSettings,
+           assetGroups, customerSplit, pmaxTerms, pmaxCoverage, liveSettings, pushList,
            shopify: shopify[0] || {}, shopifyPrev: shopifyPrev[0] || {},
            meta: meta[0] || {}, stockValue: stockValue[0] || null };
 }
@@ -205,6 +229,9 @@ Total ad spend as % of revenue: ${rev > 0 ? (((totSpend + metaSpend) / rev) * 10
   out += section('PMAX PRODUCT COVERAGE (latest snapshot)', d.pmaxCoverage,
     (r) => `- ${r.campaign_name}: ${r.products_serving} products serving${r.shopify_active ? ` of ${r.shopify_active} active in Shopify` : ''}`);
 
+  out += section('PUSH CANDIDATES — deep-stock / high-margin products (stock ≥30, ranked by stock × margin; these can sustain a lower tROAS i.e. higher CPC, and deserve extra ad pressure)', d.pushList,
+    (r) => `- ${r.title} [product ${r.product_id}]: ${r.stock} units in stock, margin ${r.margin_pct != null ? r.margin_pct + '%' : '?'}, ${r.units_30d} sold 30d, ${r.carts_14d} carts 14d`);
+
   out += `
 === YOUR TASK ===
 Use web search (up to ~6 searches) to check for Google Ads platform changes, Australian retail/ads news, and seasonal factors from the last ~6 weeks that are relevant to this account — then write this month's strategy review in markdown with EXACTLY these five sections:
@@ -219,7 +246,7 @@ Where the account data diverges from the baseline architecture and playbook: bra
 From your web searches: anything shipped/announced in the last ~6 weeks that this account should act on or watch, with dates. AU relevance filter. If genuinely nothing material, say so in one line.
 
 ## Actions — next 30 days
-Numbered, specific, executable in the Google Ads UI or Shopify/Merchant Center (name the campaign, the term, the setting). Order by impact. Include the exact negative keywords to add where the wasted-spend list justifies them, and tie actions to the current point in the AU seasonal calendar.
+Numbered, specific, executable in the Google Ads UI or Shopify/Merchant Center (name the campaign, the term, the setting). Order by impact. Include the exact negative keywords to add where the wasted-spend list justifies them, and tie actions to the current point in the AU seasonal calendar. Where the PUSH CANDIDATES list shows deep-stock/high-margin styles that are under-promoted (weak sales/carts relative to stock), recommend concrete pushes — creative/asset emphasis, and tROAS headroom on the campaigns carrying them (high margin justifies a lower tROAS target, i.e. a higher allowable CPC). Per-product bid segmentation needs feed custom labels, which are not plumbed yet — emit those as "manual" actions.
 
 ## Tests & watch list
 Status of the baseline's open tests, plus anything to re-check next month.
