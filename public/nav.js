@@ -107,6 +107,7 @@
         { label: 'Asana Sync',     href: '/asana-sync.html' },
         { label: 'BI Dashboard',   href: '/bi-dashboard.html' },
         { label: 'Weekly Pulse',   href: '/weekly-pulse.html' },
+        { label: 'Ads Strategy',   href: '/ads-strategy.html' },
         { label: 'Packing Report', href: '/packing-report.html' },
         { label: 'Leave Admin',    href: '/leave-admin.html' },
         { label: 'Roster Doctor',  href: '/roster-doctor.html' },

@@ -19,6 +19,7 @@ const metaAds          = require('./meta-ads-sync');
 const creativeStrategy = require('./creative-strategy');
 const xeroSync         = require('./xero-sync');
 const weeklyPulse      = require('./weekly-pulse');
+const adsStrategy      = require('./ads-strategy');
 const opsSync          = require('./ops-sync');
 const restockSync      = require('./restock-sync');
 const ordersSync       = require('./orders-sync');
@@ -5548,6 +5549,50 @@ app.post('/api/weekly-pulse/run', async (req, res) => {
     console.error('[weekly-pulse/run] Error:', err.message);
     res.status(500).json({ error: err.message });
   }
+});
+
+// ── Ads Strategy (AI Google Ads strategy reviews) ──────────────────
+
+// GET /api/ads-strategy/status — job state (restricted)
+app.get('/api/ads-strategy/status', requireBi, (req, res) => {
+  res.json(adsStrategy.getStatus());
+});
+
+// GET /api/ads-strategy/coverage — warehousing health per data source (restricted)
+app.get('/api/ads-strategy/coverage', requireBi, async (req, res) => {
+  try {
+    res.json(await adsStrategy.getDataCoverage());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/ads-strategy/reviews — list (without content) (restricted)
+app.get('/api/ads-strategy/reviews', requireBi, async (req, res) => {
+  try {
+    res.json(await adsStrategy.getReviews());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/ads-strategy/reviews/:id — full review (restricted)
+app.get('/api/ads-strategy/reviews/:id', requireBi, async (req, res) => {
+  try {
+    const review = await adsStrategy.getReview(parseInt(req.params.id, 10));
+    if (!review) return res.status(404).json({ error: 'Not found' });
+    res.json(review);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/ads-strategy/generate — kick off a review in the background (restricted)
+app.post('/api/ads-strategy/generate', requireBi, (req, res) => {
+  if (!anthropicClient) {
+    return res.status(503).json({ error: 'ANTHROPIC_API_KEY not configured' });
+  }
+  res.json(adsStrategy.startReview(req.user?.email || 'manual'));
 });
 
 // ── Home Dashboard ────────────────────────────────────────────────
@@ -12466,6 +12511,7 @@ initDb()
     metaAds.startCron(pool);
     xeroSync.startCron(pool);
     weeklyPulse.startCron(pool, anthropicClient);
+    adsStrategy.startCron(pool, anthropicClient);
     opsSync.startCron(pool);
     restockSync.startCron(pool);
     ordersSync.startCron(pool);

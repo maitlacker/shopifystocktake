@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ads Strategy – The Self Styler WMS</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <style>
+    .as-bar {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+    .as-select {
+      padding: 9px 12px;
+      font-size: 0.88rem;
+      border: 2px solid #e2e8f0;
+      border-radius: 9px;
+      color: #1a1a2e;
+      background: #fff;
+      min-width: 220px;
+      outline: none;
+      touch-action: manipulation;
+    }
+    .as-select:focus { border-color: #4f46e5; }
+
+    #asStatus {
+      font-size: 0.88rem;
+      color: #475569;
+      min-height: 1.2em;
+      margin-bottom: 14px;
+    }
+    #asStatus.is-error { color: #b91c1c; }
+
+    /* ── Data coverage chips ── */
+    .as-coverage {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 22px;
+    }
+    .as-chip {
+      font-size: 0.74rem;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #475569;
+      border: 1px solid #e2e8f0;
+      white-space: nowrap;
+    }
+    .as-chip.ok    { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+    .as-chip.stale { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+    .as-chip.empty { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+
+    /* ── Report panel ── */
+    .as-report {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 32px 36px;
+      max-width: 860px;
+    }
+    @media (max-width: 600px) { .as-report { padding: 20px 18px; } }
+
+    .as-meta {
+      font-size: 0.78rem;
+      color: #94a3b8;
+      margin-bottom: 24px;
+      border-bottom: 1px solid #f1f5f9;
+      padding-bottom: 14px;
+    }
+
+    .as-content h2 {
+      font-size: 1.05rem;
+      font-weight: 800;
+      color: #1a1a2e;
+      margin: 30px 0 12px;
+      padding-bottom: 7px;
+      border-bottom: 2px solid #eef2ff;
+    }
+    .as-content h2:first-child { margin-top: 0; }
+    .as-content h3 {
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: #1a1a2e;
+      margin: 20px 0 8px;
+    }
+    .as-content p {
+      font-size: 0.92rem;
+      color: #334155;
+      line-height: 1.7;
+      margin: 0 0 10px;
+    }
+    .as-content a { color: #4f46e5; }
+    .as-content ul {
+      margin: 0 0 12px;
+      padding-left: 0;
+      list-style: none;
+    }
+    .as-content ul li {
+      font-size: 0.92rem;
+      color: #334155;
+      line-height: 1.7;
+      padding: 3px 0 3px 20px;
+      position: relative;
+    }
+    .as-content ul li::before {
+      content: '•';
+      position: absolute;
+      left: 4px;
+      color: #4f46e5;
+      font-weight: 700;
+    }
+    .as-action {
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+      padding: 12px 16px;
+      background: #f8fafc;
+      border-radius: 10px;
+      margin-bottom: 8px;
+      border-left: 3px solid #4f46e5;
+    }
+    .as-action-num {
+      font-size: 1rem;
+      font-weight: 800;
+      color: #4f46e5;
+      flex-shrink: 0;
+      min-width: 20px;
+    }
+    .as-action-text {
+      font-size: 0.92rem;
+      color: #1a1a2e;
+      line-height: 1.6;
+    }
+    .as-content table {
+      border-collapse: collapse;
+      margin: 0 0 14px;
+      font-size: 0.86rem;
+      width: 100%;
+    }
+    .as-content th, .as-content td {
+      border: 1px solid #e2e8f0;
+      padding: 7px 10px;
+      text-align: left;
+      color: #334155;
+    }
+    .as-content th { background: #f8fafc; font-weight: 700; color: #1a1a2e; }
+
+    .as-empty, .as-loading {
+      text-align: center;
+      padding: 60px 24px;
+      color: #94a3b8;
+      font-size: 0.92rem;
+    }
+  </style>
+</head>
+<body>
+  <header></header>
+
+  <main>
+    <div class="page-header">
+      <h2 class="page-title">Ads Strategy</h2>
+      <p class="page-subtitle">AI strategy reviews — your Google Ads data vs the agreed strategy, with live platform-change research</p>
+    </div>
+
+    <div class="as-coverage" id="asCoverage"></div>
+
+    <div class="as-bar">
+      <button id="btnGenerate" class="btn btn-primary">▶ Run Strategy Review</button>
+      <select id="reviewSelect" class="as-select" style="display:none;">
+        <option value="">— Past reviews —</option>
+      </select>
+    </div>
+
+    <div id="asStatus"></div>
+
+    <div id="asLoading" class="as-loading" style="display:none;">
+      Reviewing… Claude is analysing 30 days of account data and searching the web for recent Google Ads changes.<br>
+      This takes 2–5 minutes. You can leave this page — the review saves automatically.
+    </div>
+
+    <div id="asEmpty" class="as-empty">
+      No strategy reviews yet.<br>Click <strong>Run Strategy Review</strong> to generate the first one.
+    </div>
+
+    <div id="asPanel" class="as-report" style="display:none;">
+      <div class="as-meta" id="asMeta"></div>
+      <div class="as-content" id="asContent"></div>
+    </div>
+  </main>
+
+  <script src="ads-strategy.js"></script>
+  <script src="nav.js"></script>
+</body>
+</html>

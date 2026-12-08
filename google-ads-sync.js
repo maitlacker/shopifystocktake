@@ -171,6 +171,308 @@ async function syncDateRange(startDate, endDate) {
   return { rows: results.length, upserted };
 }
 
+// ── Extended warehousing (Ads Strategy) ────────────────────────────
+// Each puller is defensive: GAQL resources/segments vary by API version and
+// account, so every one is wrapped and reports ok/error independently.
+
+// If the target table is empty, backfill further back than the normal window
+async function effectiveStart(table, startDate, backfillDays = 90) {
+  try {
+    const { rows } = await pool.query(`SELECT 1 FROM ${table} LIMIT 1`);
+    if (rows.length > 0) return startDate;
+    const d = new Date();
+    d.setDate(d.getDate() - backfillDays);
+    console.log(`[google-ads] ${table} empty — backfilling ${backfillDays} days`);
+    return toDateStr(d);
+  } catch { return startDate; }
+}
+
+// Search terms (Search/Shopping campaigns) — only terms that got clicks,
+// to keep the table lean while still covering spend + negatives mining
+async function syncSearchTerms(startDate, endDate) {
+  const start = await effectiveStart('google_ads_search_terms', startDate);
+  const results = await queryAds(`
+    SELECT
+      campaign.id,
+      campaign.name,
+      search_term_view.search_term,
+      segments.search_term_match_type,
+      segments.date,
+      metrics.impressions,
+      metrics.clicks,
+      metrics.cost_micros,
+      metrics.conversions,
+      metrics.conversions_value
+    FROM search_term_view
+    WHERE segments.date BETWEEN '${start}' AND '${endDate}'
+      AND metrics.clicks > 0
+  `);
+  let upserted = 0;
+  for (const row of results) {
+    const term = row.searchTermView?.searchTerm || '';
+    if (!term) continue;
+    await pool.query(
+      `INSERT INTO google_ads_search_terms
+         (date, campaign_id, campaign_name, search_term, match_type,
+          impressions, clicks, cost, conversions, conversion_value, synced_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
+       ON CONFLICT (date, campaign_id, search_term) DO UPDATE SET
+         campaign_name = EXCLUDED.campaign_name,
+         match_type = EXCLUDED.match_type,
+         impressions = EXCLUDED.impressions,
+         clicks = EXCLUDED.clicks,
+         cost = EXCLUDED.cost,
+         conversions = EXCLUDED.conversions,
+         conversion_value = EXCLUDED.conversion_value,
+         synced_at = NOW()`,
+      [
+        row.segments?.date,
+        String(row.campaign?.id || ''),
+        row.campaign?.name || '',
+        term.slice(0, 500),
+        row.segments?.searchTermMatchType || null,
+        Number(row.metrics?.impressions || 0),
+        Number(row.metrics?.clicks || 0),
+        (Number(row.metrics?.costMicros || 0) / 1_000_000).toFixed(2),
+        Number(row.metrics?.conversions || 0),
+        Number(row.metrics?.conversionsValue || 0),
+      ]
+    );
+    upserted++;
+  }
+  return { rows: results.length, upserted };
+}
+
+// PMax asset group performance
+async function syncAssetGroups(startDate, endDate) {
+  const start = await effectiveStart('google_ads_asset_groups', startDate);
+  const results = await queryAds(`
+    SELECT
+      campaign.id,
+      campaign.name,
+      asset_group.id,
+      asset_group.name,
+      asset_group.status,
+      segments.date,
+      metrics.impressions,
+      metrics.clicks,
+      metrics.cost_micros,
+      metrics.conversions,
+      metrics.conversions_value
+    FROM asset_group
+    WHERE segments.date BETWEEN '${start}' AND '${endDate}'
+      AND metrics.impressions > 0
+  `);
+  let upserted = 0;
+  for (const row of results) {
+    const agId = String(row.assetGroup?.id || '');
+    if (!agId) continue;
+    await pool.query(
+      `INSERT INTO google_ads_asset_groups
+         (date, campaign_id, campaign_name, asset_group_id, asset_group_name, status,
+          impressions, clicks, cost, conversions, conversion_value, synced_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())
+       ON CONFLICT (date, asset_group_id) DO UPDATE SET
+         campaign_id = EXCLUDED.campaign_id,
+         campaign_name = EXCLUDED.campaign_name,
+         asset_group_name = EXCLUDED.asset_group_name,
+         status = EXCLUDED.status,
+         impressions = EXCLUDED.impressions,
+         clicks = EXCLUDED.clicks,
+         cost = EXCLUDED.cost,
+         conversions = EXCLUDED.conversions,
+         conversion_value = EXCLUDED.conversion_value,
+         synced_at = NOW()`,
+      [
+        row.segments?.date,
+        String(row.campaign?.id || ''),
+        row.campaign?.name || '',
+        agId,
+        row.assetGroup?.name || '',
+        row.assetGroup?.status || '',
+        Number(row.metrics?.impressions || 0),
+        Number(row.metrics?.clicks || 0),
+        (Number(row.metrics?.costMicros || 0) / 1_000_000).toFixed(2),
+        Number(row.metrics?.conversions || 0),
+        Number(row.metrics?.conversionsValue || 0),
+      ]
+    );
+    upserted++;
+  }
+  return { rows: results.length, upserted };
+}
+
+// Per-network channel split (Search / Partners / Display / YouTube / …)
+async function syncChannelSplit(startDate, endDate) {
+  const start = await effectiveStart('google_ads_channel_daily', startDate);
+  const results = await queryAds(`
+    SELECT
+      campaign.id,
+      campaign.name,
+      segments.ad_network_type,
+      segments.date,
+      metrics.impressions,
+      metrics.clicks,
+      metrics.cost_micros,
+      metrics.conversions,
+      metrics.conversions_value
+    FROM campaign
+    WHERE segments.date BETWEEN '${start}' AND '${endDate}'
+      AND campaign.status != 'REMOVED'
+      AND metrics.impressions > 0
+  `);
+  let upserted = 0;
+  for (const row of results) {
+    const channel = row.segments?.adNetworkType || 'UNKNOWN';
+    await pool.query(
+      `INSERT INTO google_ads_channel_daily
+         (date, campaign_id, campaign_name, channel,
+          impressions, clicks, cost, conversions, conversion_value, synced_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
+       ON CONFLICT (date, campaign_id, channel) DO UPDATE SET
+         campaign_name = EXCLUDED.campaign_name,
+         impressions = EXCLUDED.impressions,
+         clicks = EXCLUDED.clicks,
+         cost = EXCLUDED.cost,
+         conversions = EXCLUDED.conversions,
+         conversion_value = EXCLUDED.conversion_value,
+         synced_at = NOW()`,
+      [
+        row.segments?.date,
+        String(row.campaign?.id || ''),
+        row.campaign?.name || '',
+        channel,
+        Number(row.metrics?.impressions || 0),
+        Number(row.metrics?.clicks || 0),
+        (Number(row.metrics?.costMicros || 0) / 1_000_000).toFixed(2),
+        Number(row.metrics?.conversions || 0),
+        Number(row.metrics?.conversionsValue || 0),
+      ]
+    );
+    upserted++;
+  }
+  return { rows: results.length, upserted };
+}
+
+// New vs returning customer conversions per campaign
+async function syncCustomerSplit(startDate, endDate) {
+  const start = await effectiveStart('google_ads_customer_split', startDate);
+  const results = await queryAds(`
+    SELECT
+      campaign.id,
+      campaign.name,
+      segments.new_versus_returning_customers,
+      segments.date,
+      metrics.conversions,
+      metrics.conversions_value
+    FROM campaign
+    WHERE segments.date BETWEEN '${start}' AND '${endDate}'
+      AND campaign.status != 'REMOVED'
+      AND metrics.conversions > 0
+  `);
+  let upserted = 0;
+  for (const row of results) {
+    const type = row.segments?.newVersusReturningCustomers || 'UNKNOWN';
+    await pool.query(
+      `INSERT INTO google_ads_customer_split
+         (date, campaign_id, campaign_name, customer_type,
+          conversions, conversion_value, synced_at)
+       VALUES ($1,$2,$3,$4,$5,$6,NOW())
+       ON CONFLICT (date, campaign_id, customer_type) DO UPDATE SET
+         campaign_name = EXCLUDED.campaign_name,
+         conversions = EXCLUDED.conversions,
+         conversion_value = EXCLUDED.conversion_value,
+         synced_at = NOW()`,
+      [
+        row.segments?.date,
+        String(row.campaign?.id || ''),
+        row.campaign?.name || '',
+        type,
+        Number(row.metrics?.conversions || 0),
+        Number(row.metrics?.conversionsValue || 0),
+      ]
+    );
+    upserted++;
+  }
+  return { rows: results.length, upserted };
+}
+
+// PMax search term insight categories (last 30 days, snapshot per run).
+// Must be queried per campaign — the resource requires a campaign_id filter.
+async function syncPmaxTerms() {
+  const today = toDateStr(new Date());
+  const d30 = new Date(); d30.setDate(d30.getDate() - 30);
+  const campaigns = await queryAds(`
+    SELECT campaign.id, campaign.name
+    FROM campaign
+    WHERE campaign.advertising_channel_type = 'PERFORMANCE_MAX'
+      AND campaign.status = 'ENABLED'
+  `);
+  let upserted = 0;
+  for (const c of campaigns) {
+    const cid = String(c.campaign?.id || '');
+    if (!cid) continue;
+    const results = await queryAds(`
+      SELECT
+        campaign_search_term_insight.category_label,
+        metrics.impressions,
+        metrics.clicks,
+        metrics.conversions,
+        metrics.conversions_value
+      FROM campaign_search_term_insight
+      WHERE segments.date BETWEEN '${toDateStr(d30)}' AND '${today}'
+        AND campaign_search_term_insight.campaign_id = ${cid}
+    `);
+    for (const row of results) {
+      const label = row.campaignSearchTermInsight?.categoryLabel || '';
+      if (!label) continue;
+      await pool.query(
+        `INSERT INTO google_ads_pmax_terms
+           (as_of, campaign_id, campaign_name, category_label,
+            impressions, clicks, conversions, conversion_value, synced_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
+         ON CONFLICT (as_of, campaign_id, category_label) DO UPDATE SET
+           campaign_name = EXCLUDED.campaign_name,
+           impressions = EXCLUDED.impressions,
+           clicks = EXCLUDED.clicks,
+           conversions = EXCLUDED.conversions,
+           conversion_value = EXCLUDED.conversion_value,
+           synced_at = NOW()`,
+        [
+          today, cid, c.campaign?.name || '', label.slice(0, 500),
+          Number(row.metrics?.impressions || 0),
+          Number(row.metrics?.clicks || 0),
+          Number(row.metrics?.conversions || 0),
+          Number(row.metrics?.conversionsValue || 0),
+        ]
+      );
+      upserted++;
+    }
+  }
+  return { campaigns: campaigns.length, upserted };
+}
+
+async function runExtendedSync(startDate, endDate) {
+  const out = {};
+  const pullers = [
+    ['searchTerms',   () => syncSearchTerms(startDate, endDate)],
+    ['assetGroups',   () => syncAssetGroups(startDate, endDate)],
+    ['channelSplit',  () => syncChannelSplit(startDate, endDate)],
+    ['customerSplit', () => syncCustomerSplit(startDate, endDate)],
+    ['pmaxTerms',     () => syncPmaxTerms()],
+  ];
+  for (const [name, fn] of pullers) {
+    try {
+      out[name] = { ok: true, ...(await fn()) };
+      console.log(`[google-ads] extended:${name} ok — ${JSON.stringify(out[name])}`);
+    } catch (err) {
+      out[name] = { ok: false, error: err.message };
+      console.warn(`[google-ads] extended:${name} FAILED — ${err.message}`);
+    }
+  }
+  return out;
+}
+
 async function syncPmaxCoverage() {
   const today    = toDateStr(new Date());
   const weekAgo  = new Date();
@@ -358,7 +660,12 @@ async function runSync(days = 7) {
       return null;
     });
 
-    lastRunResult = { ...result, days, pmaxCoverage: pmaxResult };
+    const extended = await runExtendedSync(toDateStr(start), toDateStr(end)).catch((err) => {
+      console.warn('[google-ads] Extended sync failed:', err.message);
+      return { error: err.message };
+    });
+
+    lastRunResult = { ...result, days, pmaxCoverage: pmaxResult, extended };
     lastRun       = started;
     console.log(`[google-ads] Done — ${result.upserted} rows upserted`);
     return lastRunResult;
@@ -387,4 +694,4 @@ function startCron() {
   console.log(`[google-ads] Daily sync cron scheduled: ${DAILY_CRON}`);
 }
 
-module.exports = { runSync, syncPmaxCoverage, debugPmaxQuery, getStatus, startCron, getSetting, setSetting, getRefreshToken };
+module.exports = { runSync, runExtendedSync, syncPmaxCoverage, debugPmaxQuery, getStatus, startCron, getSetting, setSetting, getRefreshToken };

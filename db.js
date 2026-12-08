@@ -1487,6 +1487,92 @@ async function initDb() {
       updated_by  TEXT,
       updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    -- Ads Strategy: extended Google Ads warehousing (search terms, asset groups,
+    -- channel splits, new-vs-returning) + AI strategy review reports
+    CREATE TABLE IF NOT EXISTS google_ads_search_terms (
+      date             DATE NOT NULL,
+      campaign_id      TEXT NOT NULL,
+      campaign_name    TEXT,
+      search_term      TEXT NOT NULL,
+      match_type       TEXT,
+      impressions      BIGINT NOT NULL DEFAULT 0,
+      clicks           BIGINT NOT NULL DEFAULT 0,
+      cost             NUMERIC(12,2) NOT NULL DEFAULT 0,
+      conversions      NUMERIC(12,2) NOT NULL DEFAULT 0,
+      conversion_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+      synced_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (date, campaign_id, search_term)
+    );
+    CREATE INDEX IF NOT EXISTS idx_gast_date ON google_ads_search_terms(date);
+
+    CREATE TABLE IF NOT EXISTS google_ads_asset_groups (
+      date             DATE NOT NULL,
+      campaign_id      TEXT NOT NULL,
+      campaign_name    TEXT,
+      asset_group_id   TEXT NOT NULL,
+      asset_group_name TEXT,
+      status           TEXT,
+      impressions      BIGINT NOT NULL DEFAULT 0,
+      clicks           BIGINT NOT NULL DEFAULT 0,
+      cost             NUMERIC(12,2) NOT NULL DEFAULT 0,
+      conversions      NUMERIC(12,2) NOT NULL DEFAULT 0,
+      conversion_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+      synced_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (date, asset_group_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_gaag_date ON google_ads_asset_groups(date);
+
+    CREATE TABLE IF NOT EXISTS google_ads_channel_daily (
+      date             DATE NOT NULL,
+      campaign_id      TEXT NOT NULL,
+      campaign_name    TEXT,
+      channel          TEXT NOT NULL,
+      impressions      BIGINT NOT NULL DEFAULT 0,
+      clicks           BIGINT NOT NULL DEFAULT 0,
+      cost             NUMERIC(12,2) NOT NULL DEFAULT 0,
+      conversions      NUMERIC(12,2) NOT NULL DEFAULT 0,
+      conversion_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+      synced_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (date, campaign_id, channel)
+    );
+    CREATE INDEX IF NOT EXISTS idx_gach_date ON google_ads_channel_daily(date);
+
+    CREATE TABLE IF NOT EXISTS google_ads_customer_split (
+      date             DATE NOT NULL,
+      campaign_id      TEXT NOT NULL,
+      campaign_name    TEXT,
+      customer_type    TEXT NOT NULL,
+      conversions      NUMERIC(12,2) NOT NULL DEFAULT 0,
+      conversion_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+      synced_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (date, campaign_id, customer_type)
+    );
+    CREATE INDEX IF NOT EXISTS idx_gacs_date ON google_ads_customer_split(date);
+
+    CREATE TABLE IF NOT EXISTS google_ads_pmax_terms (
+      as_of            DATE NOT NULL,
+      campaign_id      TEXT NOT NULL,
+      campaign_name    TEXT,
+      category_label   TEXT NOT NULL,
+      impressions      BIGINT NOT NULL DEFAULT 0,
+      clicks           BIGINT NOT NULL DEFAULT 0,
+      conversions      NUMERIC(12,2) NOT NULL DEFAULT 0,
+      conversion_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+      synced_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (as_of, campaign_id, category_label)
+    );
+
+    CREATE TABLE IF NOT EXISTS ads_strategy_reviews (
+      id            SERIAL PRIMARY KEY,
+      period_start  DATE,
+      period_end    DATE,
+      content       TEXT,
+      model_used    TEXT,
+      data_snapshot JSONB,
+      created_by    TEXT,
+      generated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
 }
 
