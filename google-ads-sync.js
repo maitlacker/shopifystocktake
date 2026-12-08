@@ -694,4 +694,4 @@ function startCron() {
   console.log(`[google-ads] Daily sync cron scheduled: ${DAILY_CRON}`);
 }
 
-module.exports = { runSync, runExtendedSync, syncPmaxCoverage, debugPmaxQuery, getStatus, startCron, getSetting, setSetting, getRefreshToken };
+module.exports = { runSync, runExtendedSync, syncPmaxCoverage, debugPmaxQuery, getStatus, startCron, getSetting, setSetting, getRefreshToken, getAccessToken, queryAds };

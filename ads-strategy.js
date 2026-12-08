@@ -4,6 +4,7 @@
 'use strict';
 
 const cron = require('node-cron');
+const adsMutate = require('./google-ads-mutate');
 
 let _pool      = null;
 let _anthropic = null;
@@ -116,8 +117,16 @@ async function gatherData() {
        ORDER BY date DESC LIMIT 1`),
   ]);
 
+  // Live current settings (budgets, tROAS, status) straight from the API
+  let liveSettings = [];
+  try {
+    liveSettings = await adsMutate.getAllCampaignSettings();
+  } catch (err) {
+    console.warn('[ads-strategy] live settings fetch failed:', err.message);
+  }
+
   return { campaigns, campaignsPrev, channels, termsTop, termsWasted,
-           assetGroups, customerSplit, pmaxTerms, pmaxCoverage,
+           assetGroups, customerSplit, pmaxTerms, pmaxCoverage, liveSettings,
            shopify: shopify[0] || {}, shopifyPrev: shopifyPrev[0] || {},
            meta: meta[0] || {}, stockValue: stockValue[0] || null };
 }
@@ -143,9 +152,16 @@ CAMPAIGNS (vs prior 30 days):\n`;
 
   for (const c of d.campaigns) {
     const p = prevByCampaign[c.campaign_id];
-    out += `- ${c.name}: spend ${money(c.cost)}, conv ${Number(c.conversions).toFixed(0)}, value ${money(c.conv_value)}, ROAS ${roas(c.conv_value, c.cost)}`;
+    out += `- ${c.name} [id ${c.campaign_id}]: spend ${money(c.cost)}, conv ${Number(c.conversions).toFixed(0)}, value ${money(c.conv_value)}, ROAS ${roas(c.conv_value, c.cost)}`;
     if (p) out += ` (prior: spend ${money(p.cost)}, ROAS ${roas(p.conv_value, p.cost)})`;
     out += '\n';
+  }
+
+  if (d.liveSettings && d.liveSettings.length > 0) {
+    out += `\nCURRENT CAMPAIGN SETTINGS (live from the API right now):\n`;
+    for (const s of d.liveSettings) {
+      out += `- ${s.name} [id ${s.id}]: ${s.channelType}, ${s.status}, daily budget ${s.dailyBudgetAud != null ? money(s.dailyBudgetAud) : '?'}, bidding ${s.biddingType}${s.targetRoas ? ` tROAS ${s.targetRoas}` : ''}\n`;
+    }
   }
 
   const totSpend = d.campaigns.reduce((s, c) => s + Number(c.cost), 0);
@@ -208,7 +224,18 @@ Numbered, specific, executable in the Google Ads UI or Shopify/Merchant Center (
 ## Tests & watch list
 Status of the baseline's open tests, plus anything to re-check next month.
 
-Tone: direct senior-strategist, AUD, scannable. ~700–1000 words. Where you cite a web source, give a plain markdown link.`;
+Tone: direct senior-strategist, AUD, scannable. ~700–1000 words. Where you cite a web source, give a plain markdown link.
+
+=== MACHINE-READABLE ACTIONS ===
+After the review, append EXACTLY ONE fenced \`\`\`json block: an array of action objects mirroring your "Actions — next 30 days" items, in the same order. Allowed shapes:
+- {"type":"add_negative_keywords","title":"...","campaign_id":"...","campaign_name":"...","keywords":[{"text":"...","match_type":"EXACT"|"PHRASE"|"BROAD"}],"reason":"..."}
+- {"type":"adjust_budget","title":"...","campaign_id":"...","campaign_name":"...","current_daily_aud":N|null,"proposed_daily_aud":N,"reason":"..."}
+- {"type":"adjust_troas","title":"...","campaign_id":"...","campaign_name":"...","current_troas":N|null,"proposed_troas":N,"reason":"..."}  (only for campaigns whose live bidding is MAXIMIZE_CONVERSION_VALUE)
+- {"type":"pause_campaign"|"enable_campaign","title":"...","campaign_id":"...","campaign_name":"...","reason":"..."}
+- {"type":"create_search_campaign","title":"...","name":"...","daily_budget_aud":N,"target_roas":N|null,"final_url":"https://...","keywords":[{"text":"...","match_type":"..."}],"negative_keywords":[...same shape...],"headlines":[5-15 strings, each ≤30 chars],"descriptions":[2-4 strings, each ≤90 chars],"reason":"..."}
+- {"type":"manual","title":"...","detail":"..."} — for anything not executable via the API (feed/Merchant Center work, UI-only settings, Shopify changes, tests needing human setup)
+
+Rules: campaign_id values must be copied EXACTLY from the data above — never invent one. Suggest create_search_campaign only when the review genuinely calls for a new campaign (it will be created PAUSED for human review; final_url must be a real page on theselfstyler.com). Budgets in whole AUD per day. Anything you cannot make concrete and safe goes out as "manual".`;
 
   return out;
 }
@@ -264,12 +291,25 @@ async function runReview(createdBy = 'manual') {
       console.warn('[ads-strategy] Response hit max_tokens — review may be truncated');
     }
 
-    const content = (msg.content || [])
+    let content = (msg.content || [])
       .filter((b) => b.type === 'text')
       .map((b) => b.text)
       .join('\n')
       .trim();
     if (!content) throw new Error('Empty response from model');
+
+    // Extract the trailing machine-readable actions block
+    let actions = [];
+    const jsonMatch = content.match(/```json\s*([\s\S]*?)```\s*$/);
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[1]);
+        if (Array.isArray(parsed)) actions = parsed;
+        content = content.replace(jsonMatch[0], '').trim();
+      } catch (err) {
+        console.warn('[ads-strategy] actions JSON parse failed:', err.message);
+      }
+    }
 
     const searches = (msg.content || []).filter((b) => b.type === 'server_tool_use').length;
 
@@ -293,9 +333,24 @@ async function runReview(createdBy = 'manual') {
        VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
       [periodStart, periodEnd, content, msg.model || MODEL, JSON.stringify(snapshot), createdBy]
     );
+    const reviewId = rows[0].id;
 
-    lastResult = { ok: true, id: rows[0].id, chars: content.length, webSearches: searches };
-    console.log(`[ads-strategy] Saved review id=${rows[0].id} (${content.length} chars, ${searches} web searches)`);
+    // Store actions (executable flag from a basic shape check)
+    let stored = 0;
+    for (const a of actions) {
+      if (!a || typeof a !== 'object' || !a.type) continue;
+      const check = validateAction(a);
+      await _pool.query(
+        `INSERT INTO ads_strategy_actions (review_id, action_type, title, payload, executable, error)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [reviewId, String(a.type).slice(0, 40), String(a.title || a.name || a.type).slice(0, 300),
+         JSON.stringify(a), check.ok, check.ok ? null : check.problem]
+      );
+      stored++;
+    }
+
+    lastResult = { ok: true, id: reviewId, chars: content.length, webSearches: searches, actions: stored };
+    console.log(`[ads-strategy] Saved review id=${reviewId} (${content.length} chars, ${searches} web searches, ${stored} actions)`);
     return lastResult;
   } catch (err) {
     lastError = err.message;
@@ -312,6 +367,99 @@ function startReview(createdBy) {
   if (isRunning) return { started: false, reason: 'already running' };
   runReview(createdBy).catch(() => {}); // error already captured in lastError
   return { started: true };
+}
+
+// ── Actions ─────────────────────────────────────────────────────────
+// Basic shape check — the mutate module re-validates everything live
+function validateAction(a) {
+  const hasKw = (arr) => Array.isArray(arr) && arr.some((k) => k && k.text);
+  switch (a.type) {
+    case 'add_negative_keywords':
+      if (!a.campaign_id) return { ok: false, problem: 'missing campaign_id' };
+      if (!hasKw(a.keywords)) return { ok: false, problem: 'no keywords' };
+      return { ok: true };
+    case 'adjust_budget':
+      if (!a.campaign_id) return { ok: false, problem: 'missing campaign_id' };
+      if (!(Number(a.proposed_daily_aud) >= 1)) return { ok: false, problem: 'invalid proposed budget' };
+      return { ok: true };
+    case 'adjust_troas':
+      if (!a.campaign_id) return { ok: false, problem: 'missing campaign_id' };
+      if (!(Number(a.proposed_troas) > 0)) return { ok: false, problem: 'invalid tROAS' };
+      return { ok: true };
+    case 'pause_campaign':
+    case 'enable_campaign':
+      return a.campaign_id ? { ok: true } : { ok: false, problem: 'missing campaign_id' };
+    case 'create_search_campaign':
+      if (!(Number(a.daily_budget_aud) >= 1)) return { ok: false, problem: 'invalid budget' };
+      if (!/^https:\/\//.test(a.final_url || '')) return { ok: false, problem: 'invalid final_url' };
+      if (!hasKw(a.keywords)) return { ok: false, problem: 'no keywords' };
+      if (!Array.isArray(a.headlines) || a.headlines.length < 3) return { ok: false, problem: 'needs ≥3 headlines' };
+      if (!Array.isArray(a.descriptions) || a.descriptions.length < 2) return { ok: false, problem: 'needs ≥2 descriptions' };
+      return { ok: true };
+    default:
+      return { ok: false, problem: 'manual' };
+  }
+}
+
+async function getActions(reviewId) {
+  const { rows } = await _pool.query(
+    `SELECT * FROM ads_strategy_actions WHERE review_id = $1 ORDER BY id`, [reviewId]);
+  return rows;
+}
+
+async function dismissAction(id, by) {
+  const { rows } = await _pool.query(
+    `UPDATE ads_strategy_actions SET status = 'dismissed', applied_by = $2, applied_at = NOW()
+     WHERE id = $1 AND status = 'suggested' RETURNING id`, [id, by]);
+  return rows.length > 0;
+}
+
+// Execute one action. `overrides` lets the UI adjust e.g. the daily budget.
+async function implementAction(id, by, overrides = {}) {
+  const { rows } = await _pool.query(`SELECT * FROM ads_strategy_actions WHERE id = $1`, [id]);
+  const action = rows[0];
+  if (!action) throw new Error('Action not found');
+  if (action.status !== 'suggested') throw new Error(`Action is already ${action.status}`);
+
+  const p = { ...action.payload, ...overrides };
+  let result;
+  try {
+    switch (action.action_type) {
+      case 'add_negative_keywords':
+        result = await adsMutate.addNegativeKeywords(p.campaign_id, p.keywords);
+        break;
+      case 'adjust_budget':
+        result = await adsMutate.adjustBudget(p.campaign_id, p.proposed_daily_aud);
+        break;
+      case 'adjust_troas':
+        result = await adsMutate.adjustTroas(p.campaign_id, p.proposed_troas);
+        break;
+      case 'pause_campaign':
+        result = await adsMutate.setCampaignStatus(p.campaign_id, 'PAUSED');
+        break;
+      case 'enable_campaign':
+        result = await adsMutate.setCampaignStatus(p.campaign_id, 'ENABLED');
+        break;
+      case 'create_search_campaign':
+        result = await adsMutate.createSearchCampaign(p);
+        break;
+      default:
+        throw new Error(`"${action.action_type}" is a manual action — not executable via the API`);
+    }
+  } catch (err) {
+    await _pool.query(
+      `UPDATE ads_strategy_actions SET error = $2 WHERE id = $1`, [id, err.message]);
+    throw err;
+  }
+
+  await _pool.query(
+    `UPDATE ads_strategy_actions
+     SET status = 'applied', result = $2, error = NULL, payload = $3, applied_by = $4, applied_at = NOW()
+     WHERE id = $1`,
+    [id, JSON.stringify(result), JSON.stringify(p), by]);
+
+  console.log(`[ads-strategy] Action ${id} (${action.action_type}) applied by ${by}:`, JSON.stringify(result));
+  return { action: action.action_type, title: action.title, result };
 }
 
 // ── Reads ───────────────────────────────────────────────────────────
@@ -375,4 +523,5 @@ function startCron(pool, anthropicClient) {
   console.log(`[ads-strategy] Monthly review cron scheduled: ${schedule}`);
 }
 
-module.exports = { startCron, startReview, runReview, getReviews, getReview, getDataCoverage, getStatus };
+module.exports = { startCron, startReview, runReview, getReviews, getReview, getDataCoverage, getStatus,
+                   getActions, implementAction, dismissAction };

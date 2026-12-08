@@ -5595,6 +5595,58 @@ app.post('/api/ads-strategy/generate', requireBi, (req, res) => {
   res.json(adsStrategy.startReview(req.user?.email || 'manual'));
 });
 
+// GET /api/ads-strategy/reviews/:id/actions — actions for a review (restricted)
+app.get('/api/ads-strategy/reviews/:id/actions', requireBi, async (req, res) => {
+  try {
+    res.json(await adsStrategy.getActions(parseInt(req.params.id, 10)));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/ads-strategy/actions/:id/implement — execute one action against
+// the Google Ads API (dry-run validated first, then applied) (restricted)
+app.post('/api/ads-strategy/actions/:id/implement', requireBi, async (req, res) => {
+  try {
+    const overrides = {};
+    if (req.body?.daily_budget_aud != null) {
+      const v = Number(req.body.daily_budget_aud);
+      if (!(v >= 1)) return res.status(400).json({ error: 'daily_budget_aud must be ≥ 1' });
+      overrides.proposed_daily_aud = v;
+      overrides.daily_budget_aud   = v;
+    }
+    const out = await adsStrategy.implementAction(
+      parseInt(req.params.id, 10), req.user?.email || 'unknown', overrides);
+
+    // Audit note to Slack (fire-and-forget)
+    if (process.env.SLACK_WEBHOOK_URL) {
+      fetch(process.env.SLACK_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: `⚙️ Google Ads change applied from WMS by ${req.user?.email}\n*${out.title}* (${out.action})\n\`\`\`${JSON.stringify(out.result)}\`\`\``,
+        }),
+      }).catch(() => {});
+    }
+
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    console.error('[ads-strategy/implement] Error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/ads-strategy/actions/:id/dismiss (restricted)
+app.post('/api/ads-strategy/actions/:id/dismiss', requireBi, async (req, res) => {
+  try {
+    const ok = await adsStrategy.dismissAction(parseInt(req.params.id, 10), req.user?.email || 'unknown');
+    if (!ok) return res.status(400).json({ error: 'Action not found or not in suggested state' });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ── Home Dashboard ────────────────────────────────────────────────
 
 // GET /api/home/kpis — lightweight KPI summary for the home page (all authenticated users)

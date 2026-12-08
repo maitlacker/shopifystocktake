@@ -82,10 +82,140 @@ async function showReview(id) {
       (rev.created_by && rev.created_by !== 'cron' ? '' : ' &nbsp;·&nbsp; scheduled run');
 
     asContent.innerHTML = renderMarkdown(rev.content || '');
+    loadActions(rev.id);
   } catch (err) {
     setStatus('Error: ' + err.message, true);
   }
 }
+
+// ── Implementable actions ─────────────────────────────────────────
+const asActions     = document.getElementById('asActions');
+const asActionsList = document.getElementById('asActionsList');
+let currentReviewId = null;
+
+async function loadActions(reviewId) {
+  currentReviewId = reviewId;
+  asActions.style.display = 'none';
+  try {
+    const r = await fetch(`/api/ads-strategy/reviews/${reviewId}/actions`);
+    if (!r.ok) return;
+    const actions = await r.json();
+    if (!Array.isArray(actions) || actions.length === 0) return;
+    asActionsList.innerHTML = actions.map(renderAction).join('');
+    asActions.style.display = 'block';
+  } catch { /* panel is optional */ }
+}
+
+const TYPE_LABELS = {
+  add_negative_keywords: 'Negative keywords',
+  adjust_budget:         'Budget change',
+  adjust_troas:          'tROAS change',
+  pause_campaign:        'Pause campaign',
+  enable_campaign:       'Enable campaign',
+  create_search_campaign:'New Search campaign',
+  manual:                'Manual',
+};
+const BUDGET_TYPES = ['adjust_budget', 'create_search_campaign'];
+
+function actionDetail(a) {
+  const p = a.payload || {};
+  switch (a.action_type) {
+    case 'add_negative_keywords':
+      return `<strong>${escHtml(p.campaign_name || p.campaign_id || '')}</strong> — add ` +
+        (p.keywords || []).map((k) => `<code>${escHtml((k.match_type || 'PHRASE').toLowerCase())}: ${escHtml(k.text || '')}</code>`).join(' ');
+    case 'adjust_budget':
+      return `<strong>${escHtml(p.campaign_name || p.campaign_id || '')}</strong> — daily budget ` +
+        `${p.current_daily_aud != null ? '$' + p.current_daily_aud : '?'} → <strong>$${p.proposed_daily_aud}</strong>`;
+    case 'adjust_troas':
+      return `<strong>${escHtml(p.campaign_name || p.campaign_id || '')}</strong> — tROAS ` +
+        `${p.current_troas != null ? p.current_troas : '?'} → <strong>${p.proposed_troas}</strong>`;
+    case 'pause_campaign':
+    case 'enable_campaign':
+      return `<strong>${escHtml(p.campaign_name || p.campaign_id || '')}</strong>`;
+    case 'create_search_campaign':
+      return `<strong>${escHtml(p.name || '')}</strong> — created <em>paused</em> · ` +
+        `${(p.keywords || []).length} keywords · ${(p.headlines || []).length} headlines · ` +
+        `tROAS ${p.target_roas || '—'} · lands on <code>${escHtml(p.final_url || '')}</code><br>` +
+        `Keywords: ${(p.keywords || []).slice(0, 8).map((k) => `<code>${escHtml(k.text || '')}</code>`).join(' ')}${(p.keywords || []).length > 8 ? ' …' : ''}`;
+    default:
+      return escHtml(p.detail || '');
+  }
+}
+
+function renderAction(a) {
+  const p = a.payload || {};
+  const label = TYPE_LABELS[a.action_type] || a.action_type;
+  const typeCls = a.action_type === 'manual' || !a.executable ? 'asx-type manual' : 'asx-type';
+
+  let stateHtml = '';
+  if (a.status === 'applied') {
+    stateHtml = `<span class="asx-state applied">✓ Applied${a.applied_by ? ' · ' + escHtml(a.applied_by.split('@')[0]) : ''}</span>`;
+  } else if (a.status === 'dismissed') {
+    stateHtml = `<span class="asx-state dismissed">Dismissed</span>`;
+  }
+
+  let body = `<div class="asx-top"><span class="${typeCls}">${escHtml(label)}</span>${stateHtml}</div>
+    <div class="asx-title">${escHtml(a.title || '')}</div>
+    <div class="asx-detail">${actionDetail(a)}</div>`;
+  if (p.reason) body += `<div class="asx-reason">${escHtml(p.reason)}</div>`;
+  if (a.error && a.status !== 'applied') body += `<div class="asx-error">⚠ ${escHtml(a.error)}</div>`;
+  if (a.status === 'applied' && a.result) {
+    body += `<div class="asx-result">✓ ${escHtml(JSON.stringify(a.result))}</div>`;
+  }
+
+  if (a.status === 'suggested') {
+    let bar = '<div class="asx-bar">';
+    if (a.executable) {
+      if (BUDGET_TYPES.includes(a.action_type)) {
+        const v = a.action_type === 'adjust_budget' ? p.proposed_daily_aud : p.daily_budget_aud;
+        bar += `<span class="asx-budget-label">Daily budget $</span>` +
+               `<input type="number" min="1" step="1" class="asx-budget" id="budget-${a.id}" value="${Number(v) || 50}">`;
+      }
+      bar += `<button class="btn-implement" id="impl-${a.id}" onclick="implementAction(${a.id}, '${a.action_type}')">⚙ Implement</button>`;
+    }
+    bar += `<button class="btn-dismiss" onclick="dismissAction(${a.id})">Dismiss</button></div>`;
+    body += bar;
+  }
+
+  return `<div class="asx-card" id="action-${a.id}">${body}</div>`;
+}
+
+window.implementAction = async function (id, type) {
+  const budgetInput = document.getElementById(`budget-${id}`);
+  const body = {};
+  let budgetNote = '';
+  if (budgetInput) {
+    const v = Number(budgetInput.value);
+    if (!(v >= 1)) { alert('Daily budget must be at least $1'); return; }
+    body.daily_budget_aud = v;
+    budgetNote = `\nDaily budget: $${v}`;
+  }
+  const label = TYPE_LABELS[type] || type;
+  if (!confirm(`Apply this change to the LIVE Google Ads account?\n\n${label}${budgetNote}\n\nIt will be validated (dry-run) first. New campaigns are created paused.`)) return;
+
+  const btn = document.getElementById(`impl-${id}`);
+  if (btn) { btn.disabled = true; btn.textContent = 'Applying…'; }
+  try {
+    const r = await fetch(`/api/ads-strategy/actions/${id}/implement`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'Failed');
+    setStatus('');
+  } catch (err) {
+    alert('Could not apply: ' + err.message);
+  }
+  if (currentReviewId) loadActions(currentReviewId);
+};
+
+window.dismissAction = async function (id) {
+  try {
+    await fetch(`/api/ads-strategy/actions/${id}/dismiss`, { method: 'POST' });
+  } catch { /* reload shows truth */ }
+  if (currentReviewId) loadActions(currentReviewId);
+};
 
 // ── Generate (background job + polling) ───────────────────────────
 btnGenerate.addEventListener('click', async () => {
@@ -108,6 +238,7 @@ function startPolling() {
   asLoading.style.display = 'block';
   asPanel.style.display   = 'none';
   asEmpty.style.display   = 'none';
+  asActions.style.display = 'none';
   if (pollTimer) clearInterval(pollTimer);
 
   pollTimer = setInterval(async () => {

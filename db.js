@@ -1573,6 +1573,24 @@ async function initDb() {
       created_by    TEXT,
       generated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    -- Ads Strategy: machine-readable actions extracted from each review,
+    -- with one-click implementation audit trail
+    CREATE TABLE IF NOT EXISTS ads_strategy_actions (
+      id          SERIAL PRIMARY KEY,
+      review_id   INT REFERENCES ads_strategy_reviews(id) ON DELETE CASCADE,
+      action_type TEXT NOT NULL,
+      title       TEXT,
+      payload     JSONB NOT NULL DEFAULT '{}',
+      executable  BOOLEAN NOT NULL DEFAULT FALSE,
+      status      TEXT NOT NULL DEFAULT 'suggested',  -- suggested | applied | dismissed
+      result      JSONB,
+      error       TEXT,
+      applied_by  TEXT,
+      applied_at  TIMESTAMPTZ,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_asa_review ON ads_strategy_actions(review_id);
   `);
 }
 
