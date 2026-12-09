@@ -315,13 +315,15 @@ async function buildFeedTsv() {
   const { rows } = await _pool.query(`
     SELECT v.variant_id, p.product_id,
            CASE WHEN p.title_approved THEN COALESCE(p.title_edited, p.title_ai) ELSE NULL END AS title,
-           p.popularity_tier, p.final_sale, p.new_arrival
+           p.popularity_tier, p.final_sale, p.new_arrival,
+           mt.margin_tier
     FROM google_feed_products p
     JOIN google_feed_variants v ON v.product_id = p.product_id
+    LEFT JOIN margin_tags mt ON mt.variant_id = v.variant_id
     ORDER BY p.product_id, v.variant_id`);
 
   const prefix = process.env.FEED_OFFER_PREFIX || 'shopify_AU';
-  const lines = ['id\ttitle\tcustom_label_0\tcustom_label_1\tcustom_label_2'];
+  const lines = ['id\ttitle\tcustom_label_0\tcustom_label_1\tcustom_label_2\tcustom_label_3'];
   for (const r of rows) {
     const title = r.title ? String(r.title).replace(/[\t\n\r]+/g, ' ').trim() : '';
     lines.push([
@@ -330,6 +332,7 @@ async function buildFeedTsv() {
       r.popularity_tier || '',
       r.final_sale ? 'final-sale' : 'full-price',
       r.new_arrival ? 'new-arrival' : 'catalogue',
+      r.margin_tier || '',
     ].join('\t'));
   }
   return lines.join('\n');
