@@ -5619,17 +5619,6 @@ app.post('/api/ads-strategy/actions/:id/implement', requireBi, async (req, res) 
     const out = await adsStrategy.implementAction(
       parseInt(req.params.id, 10), req.user?.email || 'unknown', overrides);
 
-    // Audit note to Slack (fire-and-forget)
-    if (process.env.SLACK_WEBHOOK_URL) {
-      fetch(process.env.SLACK_WEBHOOK_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: `⚙️ Google Ads change applied from WMS by ${req.user?.email}\n*${out.title}* (${out.action})\n\`\`\`${JSON.stringify(out.result)}\`\`\``,
-        }),
-      }).catch(() => {});
-    }
-
     res.json({ ok: true, ...out });
   } catch (err) {
     console.error('[ads-strategy/implement] Error:', err.message);
