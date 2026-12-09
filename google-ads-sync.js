@@ -397,6 +397,62 @@ async function syncCustomerSplit(startDate, endDate) {
   return { rows: results.length, upserted };
 }
 
+// Per-product Shopping/PMax performance (powers Feed Studio popularity tiers)
+async function syncProductPerf(startDate, endDate) {
+  const start = await effectiveStart('google_ads_product_daily', startDate, 30);
+  const results = await queryAds(`
+    SELECT
+      segments.product_item_id,
+      segments.date,
+      metrics.impressions,
+      metrics.clicks,
+      metrics.cost_micros,
+      metrics.conversions,
+      metrics.conversions_value
+    FROM shopping_performance_view
+    WHERE segments.date BETWEEN '${start}' AND '${endDate}'
+      AND metrics.impressions > 0
+  `);
+  // Aggregate per item per day (rows may come segmented per campaign)
+  const agg = new Map();
+  for (const row of results) {
+    const itemId = row.segments?.productItemId || '';
+    const date   = row.segments?.date;
+    if (!itemId || !date) continue;
+    const key = `${date}|${itemId}`;
+    const cur = agg.get(key) || { date, itemId, impressions: 0, clicks: 0, cost: 0, conversions: 0, value: 0 };
+    cur.impressions += Number(row.metrics?.impressions || 0);
+    cur.clicks      += Number(row.metrics?.clicks || 0);
+    cur.cost        += Number(row.metrics?.costMicros || 0) / 1_000_000;
+    cur.conversions += Number(row.metrics?.conversions || 0);
+    cur.value       += Number(row.metrics?.conversionsValue || 0);
+    agg.set(key, cur);
+  }
+  let upserted = 0;
+  for (const r of agg.values()) {
+    // Shopify channel offer ids look like shopify_AU_{productId}_{variantId}
+    const m = r.itemId.match(/(\d{8,})_(\d{8,})/);
+    const productId = m ? m[1] : null;
+    await pool.query(
+      `INSERT INTO google_ads_product_daily
+         (date, product_item_id, product_id, impressions, clicks, cost, conversions, conversion_value, synced_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
+       ON CONFLICT (date, product_item_id) DO UPDATE SET
+         product_id = EXCLUDED.product_id,
+         impressions = EXCLUDED.impressions,
+         clicks = EXCLUDED.clicks,
+         cost = EXCLUDED.cost,
+         conversions = EXCLUDED.conversions,
+         conversion_value = EXCLUDED.conversion_value,
+         synced_at = NOW()`,
+      [r.date, r.itemId.slice(0, 200), productId, r.impressions, r.clicks,
+       r.cost.toFixed(2), r.conversions, r.value]
+    );
+    upserted++;
+  }
+  return { rows: results.length, upserted };
+}
+
 // PMax search term insight categories (last 30 days, snapshot per run).
 // Must be queried per campaign — the resource requires a campaign_id filter.
 async function syncPmaxTerms() {
@@ -459,6 +515,7 @@ async function runExtendedSync(startDate, endDate) {
     ['assetGroups',   () => syncAssetGroups(startDate, endDate)],
     ['channelSplit',  () => syncChannelSplit(startDate, endDate)],
     ['customerSplit', () => syncCustomerSplit(startDate, endDate)],
+    ['productPerf',   () => syncProductPerf(startDate, endDate)],
     ['pmaxTerms',     () => syncPmaxTerms()],
   ];
   for (const [name, fn] of pullers) {

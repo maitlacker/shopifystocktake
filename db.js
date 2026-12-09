@@ -1591,6 +1591,55 @@ async function initDb() {
       created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_asa_review ON ads_strategy_actions(review_id);
+
+    -- Feed Studio: WMS-built Merchant Center supplemental feed
+    -- (AI titles, popularity tiers, final-sale / new-arrival labels)
+    CREATE TABLE IF NOT EXISTS google_ads_product_daily (
+      date             DATE NOT NULL,
+      product_item_id  TEXT NOT NULL,
+      product_id       BIGINT,
+      impressions      BIGINT NOT NULL DEFAULT 0,
+      clicks           BIGINT NOT NULL DEFAULT 0,
+      cost             NUMERIC(12,2) NOT NULL DEFAULT 0,
+      conversions      NUMERIC(12,2) NOT NULL DEFAULT 0,
+      conversion_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+      synced_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (date, product_item_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_gapd_date    ON google_ads_product_daily(date);
+    CREATE INDEX IF NOT EXISTS idx_gapd_product ON google_ads_product_daily(product_id);
+
+    CREATE TABLE IF NOT EXISTS google_feed_products (
+      product_id       BIGINT PRIMARY KEY,
+      title_original   TEXT,
+      product_type     TEXT,
+      tags             TEXT,
+      published_at     TIMESTAMPTZ,
+      image_url        TEXT,
+      stock            INT NOT NULL DEFAULT 0,
+      title_ai         TEXT,
+      title_edited     TEXT,
+      title_approved   BOOLEAN NOT NULL DEFAULT FALSE,
+      title_hash       TEXT,
+      ai_generated_at  TIMESTAMPTZ,
+      popularity_tier  TEXT,
+      popularity_score NUMERIC(12,2),
+      units_30d        INT NOT NULL DEFAULT 0,
+      carts_14d        INT NOT NULL DEFAULT 0,
+      ads_conv_30d     NUMERIC(12,2) NOT NULL DEFAULT 0,
+      ads_cost_30d     NUMERIC(12,2) NOT NULL DEFAULT 0,
+      final_sale       BOOLEAN NOT NULL DEFAULT FALSE,
+      new_arrival      BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_gfp_tier ON google_feed_products(popularity_tier);
+
+    CREATE TABLE IF NOT EXISTS google_feed_variants (
+      variant_id  BIGINT PRIMARY KEY,
+      product_id  BIGINT NOT NULL,
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_gfv_product ON google_feed_variants(product_id);
   `);
 }
 

@@ -82,6 +82,7 @@
       label: 'Ecommerce',
       children: [
         { label: 'Product Data Studio', href: '/ecommerce-studio.html' },
+        { label: 'Feed Studio',         href: '/feed-studio.html', restrict: ADMIN_ONLY },
         { label: 'You May Also Like',   href: '/similar-styles.html' },
         { label: 'Cart Watch',          href: '/cart-watch.html' },
         { label: 'BF Discount Planner', href: '/bf-discounts.html' },

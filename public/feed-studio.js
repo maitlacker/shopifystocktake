@@ -1,0 +1,189 @@
+// feed-studio.js — Feed Studio page
+(() => {
+  const statusEl = document.getElementById('fsStatus');
+  const rowsEl   = document.getElementById('fsRows');
+  let pollTimer  = null;
+
+  function escHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+  }
+
+  function setStatus(msg, isError) {
+    statusEl.textContent = msg || '';
+    statusEl.classList.toggle('is-error', !!isError);
+  }
+
+  async function api(path, opts) {
+    const res = await fetch(path, opts);
+    if (res.status === 401) { window.location.href = '/login'; throw new Error('Unauthorised'); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  // ── Status / stats ────────────────────────────────────────────
+  async function loadStatus() {
+    const s = await api('/api/google-feed/status');
+    const c = s.counts || {};
+    document.getElementById('fsStats').innerHTML = `
+      <div class="fs-stat"><div class="num">${c.products || 0}</div><div class="lbl">Products</div></div>
+      <div class="fs-stat"><div class="num">${c.approved || 0}</div><div class="lbl">Titles approved</div></div>
+      <div class="fs-stat"><div class="num">${(c.with_ai_title || 0) - (c.approved || 0)}</div><div class="lbl">Pending approval</div></div>
+      <div class="fs-stat tier-HERO"><div class="num">${c.hero || 0}</div><div class="lbl">Hero</div></div>
+      <div class="fs-stat"><div class="num">${c.strong || 0}</div><div class="lbl">Strong</div></div>
+      <div class="fs-stat"><div class="num">${c.standard || 0}</div><div class="lbl">Standard</div></div>
+      <div class="fs-stat tier-SLOW"><div class="num">${c.slow || 0}</div><div class="lbl">Slow</div></div>
+      <div class="fs-stat"><div class="num">${c.final_sale || 0}</div><div class="lbl">Final Sale</div></div>
+      <div class="fs-stat"><div class="num">${c.new_arrival || 0}</div><div class="lbl">New arrivals</div></div>`;
+
+    if (s.feedUrl) {
+      document.getElementById('fsFeedUrl').style.display = '';
+      const code = document.getElementById('feedUrlCode');
+      code.textContent = s.feedUrl;
+      code.onclick = () => {
+        navigator.clipboard?.writeText(s.feedUrl).then(() => setStatus('Feed URL copied to clipboard'));
+      };
+    }
+
+    if (s.isRunning) setStatus('Feed sync running…');
+    else if (s.titlesRunning) {
+      const p = s.titlesProgress || {};
+      setStatus(`Generating AI titles… ${p.done || 0}/${p.total || '?'}`);
+    } else if (s.lastError) setStatus(`Last sync error: ${s.lastError}`, true);
+    else if (s.titlesLastError) setStatus(`Title generation error: ${s.titlesLastError}`, true);
+
+    return s;
+  }
+
+  function pollWhileBusy() {
+    clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      try {
+        const s = await loadStatus();
+        if (!s.isRunning && !s.titlesRunning) {
+          clearInterval(pollTimer);
+          setStatus('Done.');
+          loadProducts();
+        }
+      } catch { clearInterval(pollTimer); }
+    }, 4000);
+  }
+
+  // ── Products table ────────────────────────────────────────────
+  async function loadProducts() {
+    const params = new URLSearchParams();
+    const tier = document.getElementById('filterTier').value;
+    const flag = document.getElementById('filterFlag').value;
+    const q    = document.getElementById('filterQ').value.trim();
+    if (tier) params.set('tier', tier);
+    if (flag) params.set(flag, 'true');
+    if (q) params.set('q', q);
+
+    const rows = await api('/api/google-feed/products?' + params.toString());
+    if (!rows.length) {
+      rowsEl.innerHTML = '<tr><td colspan="11" style="text-align:center;color:#94a3b8;padding:24px">No products — click Run Feed Sync to pull from Shopify</td></tr>';
+      return;
+    }
+    rowsEl.innerHTML = rows.map((r) => {
+      const feedTitle = r.title_edited || r.title_ai || '';
+      const titleStatus = !r.title_ai && !r.title_edited
+        ? '<span class="fs-chip pending">no AI title</span>'
+        : r.title_approved
+          ? '<span class="fs-chip approved">approved</span>'
+          : '<span class="fs-chip pending">pending</span>';
+      return `<tr data-pid="${r.product_id}">
+        <td>${r.image_url ? `<img src="${escHtml(r.image_url)}" loading="lazy" alt="" />` : ''}</td>
+        <td><div>${escHtml(r.title_original)}</div><div class="fs-orig">${escHtml(r.product_type || '')}</div></td>
+        <td>
+          <input class="fs-title-input" value="${escHtml(feedTitle)}" placeholder="No AI title yet" maxlength="150" />
+          <div class="fs-orig">${feedTitle ? feedTitle.length + ' chars' : ''}</div>
+        </td>
+        <td><span class="fs-chip ${escHtml(r.popularity_tier || 'STANDARD')}">${escHtml(r.popularity_tier || '—')}</span></td>
+        <td class="fs-num">${r.units_30d || 0}</td>
+        <td class="fs-num">${r.carts_14d || 0}</td>
+        <td class="fs-num">${Number(r.ads_conv_30d || 0).toFixed(1)}</td>
+        <td class="fs-num">${r.stock || 0}</td>
+        <td>${r.final_sale ? '<span class="fs-chip sale">FINAL SALE</span> ' : ''}${r.new_arrival ? '<span class="fs-chip new">NEW</span>' : ''}</td>
+        <td>${titleStatus}</td>
+        <td><button class="fs-approve-btn" ${!feedTitle ? 'disabled' : ''}>${r.title_approved ? 'Update' : 'Approve'}</button></td>
+      </tr>`;
+    }).join('');
+
+    rowsEl.querySelectorAll('tr').forEach((tr) => {
+      const btn = tr.querySelector('.fs-approve-btn');
+      const input = tr.querySelector('.fs-title-input');
+      if (!btn) return;
+      input.addEventListener('input', () => { btn.disabled = !input.value.trim(); });
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await api(`/api/google-feed/products/${tr.dataset.pid}/title`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title_edited: input.value.trim(), approved: true }),
+          });
+          tr.querySelector('.fs-chip.pending, .fs-chip.approved')?.replaceWith(
+            Object.assign(document.createElement('span'), { className: 'fs-chip approved', textContent: 'approved' }));
+          btn.textContent = 'Update';
+          setStatus('Title approved');
+        } catch (err) {
+          setStatus(err.message, true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  // ── Actions ───────────────────────────────────────────────────
+  document.getElementById('btnSync').addEventListener('click', async () => {
+    setStatus('Starting feed sync…');
+    try {
+      await api('/api/google-feed/sync', { method: 'POST' });
+      pollWhileBusy();
+    } catch (err) { setStatus(err.message, true); }
+  });
+
+  document.getElementById('btnTitles').addEventListener('click', async () => {
+    setStatus('Starting AI title generation…');
+    try {
+      await api('/api/google-feed/generate-titles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ max: 60 }),
+      });
+      pollWhileBusy();
+    } catch (err) { setStatus(err.message, true); }
+  });
+
+  document.getElementById('btnApproveAll').addEventListener('click', async () => {
+    if (!confirm('Approve ALL pending AI titles? They will enter the live feed on the next Merchant Center fetch.')) return;
+    try {
+      const out = await api('/api/google-feed/approve-all', { method: 'POST' });
+      setStatus(`Approved ${out.approved} titles`);
+      loadStatus();
+      loadProducts();
+    } catch (err) { setStatus(err.message, true); }
+  });
+
+  let qTimer = null;
+  document.getElementById('filterTier').addEventListener('change', loadProducts);
+  document.getElementById('filterFlag').addEventListener('change', loadProducts);
+  document.getElementById('filterQ').addEventListener('input', () => {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(loadProducts, 350);
+  });
+
+  // ── Init ──────────────────────────────────────────────────────
+  (async () => {
+    try {
+      const s = await loadStatus();
+      await loadProducts();
+      if (s.isRunning || s.titlesRunning) pollWhileBusy();
+    } catch (err) {
+      setStatus(err.message, true);
+    }
+  })();
+})();

@@ -32,6 +32,7 @@ const mailer           = require('./email');
 const sellthroughAlerts = require('./sellthrough-alerts');
 const metafieldsSync    = require('./metafields-sync');
 const cartWatchSync     = require('./cart-watch-sync');
+const feedSync          = require('./feed-sync');
 
 const anthropicClient = process.env.ANTHROPIC_API_KEY
   ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
@@ -5642,6 +5643,113 @@ app.post('/api/ads-strategy/actions/:id/dismiss', requireBi, async (req, res) =>
     const ok = await adsStrategy.dismissAction(parseInt(req.params.id, 10), req.user?.email || 'unknown');
     if (!ok) return res.status(400).json({ error: 'Action not found or not in suggested state' });
     res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Feed Studio (Merchant Center supplemental feed) ───────────────
+
+// GET /api/google-feed/feed.tsv — PUBLIC (token-protected, fail-closed) for Merchant Center fetch
+app.get('/api/google-feed/feed.tsv', async (req, res) => {
+  try {
+    const token = await feedSync.getFeedToken();
+    if (!token) {
+      return res.status(503).send('Feed not configured — open Feed Studio once to generate the feed token');
+    }
+    const crypto = require('crypto');
+    const supplied = Buffer.from(String(req.query.token || ''));
+    const expected = Buffer.from(String(token));
+    if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+      return res.status(401).send('Unauthorised — include ?token=<your-feed-token> in the URL');
+    }
+    const tsv = await feedSync.buildFeedTsv();
+    res.setHeader('Content-Type', 'text/tab-separated-values; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(tsv);
+  } catch (err) {
+    res.status(500).send('Error generating feed: ' + err.message);
+  }
+});
+
+// GET /api/google-feed/status (restricted) — counts + run state + feed URL
+app.get('/api/google-feed/status', requireBi, async (req, res) => {
+  try {
+    const status = await feedSync.getStatus();
+    const token = await feedSync.ensureFeedToken();
+    const base = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
+    status.feedUrl = `${base}/api/google-feed/feed.tsv?token=${token}`;
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/google-feed/sync (restricted) — recompute products/tiers/labels now
+app.post('/api/google-feed/sync', requireBi, (req, res) => {
+  feedSync.runSync().catch(() => {});
+  res.json({ started: true });
+});
+
+// POST /api/google-feed/generate-titles (restricted) — AI titles for products missing one
+app.post('/api/google-feed/generate-titles', requireBi, (req, res) => {
+  const max = Math.min(parseInt(req.body?.max, 10) || 60, 200);
+  res.json(feedSync.startTitleGeneration(max));
+});
+
+// GET /api/google-feed/products (restricted) — table data with filters
+app.get('/api/google-feed/products', requireBi, async (req, res) => {
+  try {
+    const where = [];
+    const params = [];
+    if (req.query.tier) { params.push(req.query.tier); where.push(`popularity_tier = $${params.length}`); }
+    if (req.query.final_sale === 'true') where.push('final_sale');
+    if (req.query.new_arrival === 'true') where.push('new_arrival');
+    if (req.query.needs_approval === 'true') where.push('title_ai IS NOT NULL AND NOT title_approved');
+    if (req.query.q) { params.push(`%${req.query.q}%`); where.push(`title_original ILIKE $${params.length}`); }
+    const sql = `
+      SELECT product_id, title_original, title_ai, title_edited, title_approved,
+             popularity_tier, popularity_score, units_30d, carts_14d, ads_conv_30d, ads_cost_30d,
+             stock, final_sale, new_arrival, image_url, product_type
+      FROM google_feed_products
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY popularity_score DESC NULLS LAST
+      LIMIT 500`;
+    const { rows } = await pool.query(sql, params);
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/google-feed/products/:id/title (restricted) — edit and/or approve a title
+app.post('/api/google-feed/products/:id/title', requireBi, async (req, res) => {
+  try {
+    const pid = req.params.id;
+    const { title_edited, approved } = req.body || {};
+    const { rowCount } = await pool.query(
+      `UPDATE google_feed_products
+       SET title_edited = COALESCE($2, title_edited),
+           title_approved = COALESCE($3, title_approved),
+           updated_at = NOW()
+       WHERE product_id = $1`,
+      [pid,
+       title_edited !== undefined ? String(title_edited).slice(0, 150) : null,
+       typeof approved === 'boolean' ? approved : null]);
+    if (!rowCount) return res.status(404).json({ error: 'Product not found' });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/google-feed/approve-all (restricted) — approve every pending AI title
+app.post('/api/google-feed/approve-all', requireBi, async (req, res) => {
+  try {
+    const { rowCount } = await pool.query(
+      `UPDATE google_feed_products SET title_approved = TRUE, updated_at = NOW()
+       WHERE title_ai IS NOT NULL AND NOT title_approved`);
+    res.json({ ok: true, approved: rowCount });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -12575,6 +12683,7 @@ initDb()
     sellthroughAlerts.startCron(pool);
     metafieldsSync.startCron(pool);
     cartWatchSync.startCron(pool);
+    feedSync.startCron(pool, anthropicClient);
 
     // Auto-sync QLD public holidays for current + next year
     const _holidayYear = new Date().getFullYear();
