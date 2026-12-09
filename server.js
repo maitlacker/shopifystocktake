@@ -79,6 +79,7 @@ app.use(session({
   secret: process.env.SESSION_SECRET || 'dev-secret-change-me',
   resave: false,
   saveUninitialized: false,
+  rolling: true, // activity extends the session — only 7 idle days logs you out
   cookie: {
     secure:   isProduction,
     httpOnly: true,

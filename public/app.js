@@ -271,6 +271,9 @@ async function handleSubmit(e) {
       headers: { 'Content-Type': 'application/json' },
       body:    JSON.stringify({ productId, productTitle, initials: state.initials, variants }),
     });
+    if (res.status === 401) {
+      throw new Error('Your login has expired. Open a new tab, log in to the WMS again, then come back and press Submit — your counts are still here.');
+    }
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Unknown error');
 
