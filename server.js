@@ -5691,9 +5691,9 @@ app.post('/api/google-feed/sync', requireBi, (req, res) => {
   res.json({ started: true });
 });
 
-// POST /api/google-feed/generate-titles (restricted) — AI titles for products missing one
+// POST /api/google-feed/generate-titles (restricted) — AI titles for ALL products missing one
 app.post('/api/google-feed/generate-titles', requireBi, (req, res) => {
-  const max = Math.min(parseInt(req.body?.max, 10) || 60, 200);
+  const max = parseInt(req.body?.max, 10) || null; // null = everything missing a title
   res.json(feedSync.startTitleGeneration(max));
 });
 

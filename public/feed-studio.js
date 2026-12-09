@@ -50,9 +50,12 @@
     if (s.isRunning) setStatus('Feed sync running…');
     else if (s.titlesRunning) {
       const p = s.titlesProgress || {};
-      setStatus(`Generating AI titles… ${p.done || 0}/${p.total || '?'}`);
+      setStatus(`Generating AI titles… ${p.done || 0}/${p.total || '?'}${p.failed ? ` (${p.failed} failed, will skip)` : ''}`);
     } else if (s.lastError) setStatus(`Last sync error: ${s.lastError}`, true);
-    else if (s.titlesLastError) setStatus(`Title generation error: ${s.titlesLastError}`, true);
+    else if (s.titlesLastError) {
+      const p = s.titlesProgress || {};
+      setStatus(`Last title run: ${p.done || 0} generated, ${p.failed || 0} failed — last error: ${s.titlesLastError}. Click Generate AI Titles to retry the rest.`, true);
+    }
 
     return s;
   }
@@ -64,7 +67,7 @@
         const s = await loadStatus();
         if (!s.isRunning && !s.titlesRunning) {
           clearInterval(pollTimer);
-          setStatus('Done.');
+          if (!s.titlesLastError && !s.lastError) setStatus('Done.');
           loadProducts();
         }
       } catch { clearInterval(pollTimer); }
@@ -149,11 +152,7 @@
   document.getElementById('btnTitles').addEventListener('click', async () => {
     setStatus('Starting AI title generation…');
     try {
-      await api('/api/google-feed/generate-titles', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ max: 60 }),
-      });
+      await api('/api/google-feed/generate-titles', { method: 'POST' });
       pollWhileBusy();
     } catch (err) { setStatus(err.message, true); }
   });

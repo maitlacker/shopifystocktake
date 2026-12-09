@@ -215,57 +215,86 @@ Rules for every title:
 - Colour comes from the product data; if multiple colours, use the primary one from the title.
 - Keep the style name if it helps (e.g. "Florence"), placed after the descriptive words, not before.`;
 
-async function generateTitles(maxProducts = 60) {
+const TITLE_BATCH = 15;
+
+async function titleBatch(batch) {
+  const list = batch.map((p) =>
+    `- product_id ${p.product_id}: title "${p.title_original}", type "${p.product_type || '?'}", tags "${String(p.tags || '').slice(0, 160)}"`
+  ).join('\n');
+
+  const msg = await _anthropic.messages.create({
+    model: MODEL,
+    max_tokens: 8000,
+    messages: [{
+      role: 'user',
+      content: `${TITLE_RULES}\n\nWrite one title per product below. Respond with ONLY a JSON array: [{"product_id": <id>, "title": "<title>"}].\n\n${list}`,
+    }],
+  });
+  if (msg.stop_reason === 'refusal') throw new Error('Model declined title generation');
+  if (msg.stop_reason === 'max_tokens') throw new Error('Response truncated (max_tokens)');
+  const text = (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  const jm = text.match(/\[[\s\S]*\]/);
+  if (!jm) throw new Error('No JSON array in title response');
+  const titles = JSON.parse(jm[0]);
+
+  let saved = 0;
+  for (const t of titles) {
+    if (!t.product_id || !t.title) continue;
+    const { rowCount } = await _pool.query(
+      `UPDATE google_feed_products
+       SET title_ai = $2, ai_generated_at = NOW()
+       WHERE product_id = $1`,
+      [t.product_id, String(t.title).slice(0, 150)]);
+    saved += rowCount;
+  }
+  return saved;
+}
+
+// maxProducts = null → work through EVERY product missing a title.
+// A failed batch is retried once at half size, then skipped — the run continues.
+async function generateTitles(maxProducts = null) {
   if (titlesRunning) return { skipped: true, reason: 'already running' };
   if (!_anthropic) throw new Error('Anthropic client not initialised');
   titlesRunning = true;
   titlesLastError = null;
-  titlesProgress = { done: 0, total: 0 };
+  titlesProgress = { done: 0, total: 0, failed: 0 };
 
   try {
+    const params = [];
+    let limit = '';
+    if (maxProducts) { params.push(maxProducts); limit = 'LIMIT $1'; }
     const { rows: todo } = await _pool.query(
       `SELECT product_id, title_original, product_type, tags
        FROM google_feed_products
        WHERE title_ai IS NULL
        ORDER BY popularity_score DESC NULLS LAST
-       LIMIT $1`, [maxProducts]);
+       ${limit}`, params);
     titlesProgress.total = todo.length;
-    if (todo.length === 0) return { generated: 0 };
+    if (todo.length === 0) return { generated: 0, failed: 0 };
 
-    let generated = 0;
-    for (let i = 0; i < todo.length; i += 20) {
-      const batch = todo.slice(i, i + 20);
-      const list = batch.map((p) =>
-        `- product_id ${p.product_id}: title "${p.title_original}", type "${p.product_type || '?'}", tags "${String(p.tags || '').slice(0, 160)}"`
-      ).join('\n');
-
-      const msg = await _anthropic.messages.create({
-        model: MODEL,
-        max_tokens: 4000,
-        messages: [{
-          role: 'user',
-          content: `${TITLE_RULES}\n\nWrite one title per product below. Respond with ONLY a JSON array: [{"product_id": <id>, "title": "<title>"}].\n\n${list}`,
-        }],
-      });
-      if (msg.stop_reason === 'refusal') throw new Error('Model declined title generation');
-      const text = (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
-      const jm = text.match(/\[[\s\S]*\]/);
-      if (!jm) throw new Error('No JSON array in title response');
-      const titles = JSON.parse(jm[0]);
-
-      for (const t of titles) {
-        if (!t.product_id || !t.title) continue;
-        await _pool.query(
-          `UPDATE google_feed_products
-           SET title_ai = $2, ai_generated_at = NOW()
-           WHERE product_id = $1`,
-          [t.product_id, String(t.title).slice(0, 150)]);
-        generated++;
-        titlesProgress.done = generated;
+    let generated = 0, failed = 0;
+    for (let i = 0; i < todo.length; i += TITLE_BATCH) {
+      const batch = todo.slice(i, i + TITLE_BATCH);
+      try {
+        generated += await titleBatch(batch);
+      } catch (err) {
+        console.warn(`[feed] Title batch failed (${err.message}) — retrying in halves`);
+        for (const half of [batch.slice(0, 8), batch.slice(8)]) {
+          if (!half.length) continue;
+          try {
+            generated += await titleBatch(half);
+          } catch (err2) {
+            failed += half.length;
+            titlesLastError = err2.message;
+            console.error('[feed] Title half-batch failed, skipping:', err2.message);
+          }
+        }
       }
+      titlesProgress.done = generated;
+      titlesProgress.failed = failed;
     }
-    console.log(`[feed] Generated ${generated} AI titles`);
-    return { generated };
+    console.log(`[feed] Generated ${generated} AI titles (${failed} failed)`);
+    return { generated, failed };
   } catch (err) {
     titlesLastError = err.message;
     console.error('[feed] Title generation error:', err.message);
