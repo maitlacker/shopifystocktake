@@ -74,6 +74,23 @@
     }
     .fs-approve-btn:disabled { background: #cbd5e1; cursor: default; }
     .fs-num { text-align: right; font-variant-numeric: tabular-nums; }
+
+    .fs-exp {
+      border: none; background: none; cursor: pointer; font-size: 0.9rem;
+      color: #64748b; padding: 2px 6px;
+    }
+    tr.fs-detail td { background: #f8fafc; padding: 10px 14px; }
+    table.fs-sub { width: 100%; border-collapse: collapse; }
+    .fs-sub th {
+      text-align: left; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.04em;
+      color: #94a3b8; padding: 4px 8px; border-bottom: 1px solid #e2e8f0;
+    }
+    .fs-sub td {
+      padding: 4px 8px; border-bottom: 1px solid #eef2f7;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.76rem; color: #334155; background: transparent;
+    }
+    .fs-sub td.blank { color: #cbd5e1; font-style: italic; }
   </style>
 </head>
 <body>
@@ -128,6 +145,7 @@
       <table class="fs-table">
         <thead>
           <tr>
+            <th></th>
             <th></th>
             <th>Product</th>
             <th>Feed title (editable)</th>

@@ -5711,6 +5711,32 @@ app.get('/api/google-feed/products', requireBi, async (req, res) => {
   }
 });
 
+// GET /api/google-feed/products/:id/feed-rows (restricted) — exact feed output for one product
+app.get('/api/google-feed/products/:id/feed-rows', requireBi, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT v.variant_id, p.product_id,
+              CASE WHEN p.title_approved THEN COALESCE(p.title_edited, p.title_ai) ELSE NULL END AS title,
+              p.popularity_tier, p.final_sale, p.new_arrival, mt.margin_tier
+       FROM google_feed_products p
+       JOIN google_feed_variants v ON v.product_id = p.product_id
+       LEFT JOIN margin_tags mt ON mt.variant_id = v.variant_id
+       WHERE p.product_id = $1
+       ORDER BY v.variant_id`, [req.params.id]);
+    const prefix = process.env.FEED_OFFER_PREFIX || 'shopify_AU';
+    res.json(rows.map((r) => ({
+      id: `${prefix}_${r.product_id}_${r.variant_id}`,
+      title: r.title || '',
+      custom_label_0: r.popularity_tier || '',
+      custom_label_1: r.final_sale ? 'final-sale' : 'full-price',
+      custom_label_2: r.new_arrival ? 'new-arrival' : 'catalogue',
+      custom_label_3: r.margin_tier || '',
+    })));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /api/google-feed/products/:id/title (restricted) — edit and/or approve a title
 app.post('/api/google-feed/products/:id/title', requireBi, async (req, res) => {
   try {

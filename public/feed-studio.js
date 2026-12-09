@@ -86,7 +86,7 @@
 
     const rows = await api('/api/google-feed/products?' + params.toString());
     if (!rows.length) {
-      rowsEl.innerHTML = '<tr><td colspan="11" style="text-align:center;color:#94a3b8;padding:24px">No products — click Run Feed Sync to pull from Shopify</td></tr>';
+      rowsEl.innerHTML = '<tr><td colspan="12" style="text-align:center;color:#94a3b8;padding:24px">No products — click Run Feed Sync to pull from Shopify</td></tr>';
       refreshUpdateAll();
       return;
     }
@@ -98,6 +98,7 @@
           ? '<span class="fs-chip approved">approved</span>'
           : '<span class="fs-chip pending">pending</span>';
       return `<tr data-pid="${r.product_id}">
+        <td><button class="fs-exp" title="Show feed data">▸</button></td>
         <td>${r.image_url ? `<img src="${escHtml(r.image_url)}" loading="lazy" alt="" />` : ''}</td>
         <td><div>${escHtml(r.title_original)}</div><div class="fs-orig">${escHtml(r.product_type || '')}</div></td>
         <td>
@@ -116,6 +117,8 @@
     }).join('');
 
     rowsEl.querySelectorAll('tr').forEach((tr) => {
+      const exp = tr.querySelector('.fs-exp');
+      if (exp) exp.addEventListener('click', () => toggleFeedDetail(tr, exp));
       const btn = tr.querySelector('.fs-approve-btn');
       const input = tr.querySelector('.fs-title-input');
       if (!btn) return;
@@ -148,6 +151,43 @@
       });
     });
     refreshUpdateAll();
+  }
+
+  // ── Per-product feed data expander ────────────────────────────
+  async function toggleFeedDetail(tr, exp) {
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains('fs-detail')) {
+      next.remove();
+      exp.textContent = '▸';
+      return;
+    }
+    exp.textContent = '…';
+    try {
+      const rows = await api(`/api/google-feed/products/${tr.dataset.pid}/feed-rows`);
+      const detail = document.createElement('tr');
+      detail.className = 'fs-detail';
+      const body = rows.length
+        ? rows.map((r) => `<tr>
+            <td>${escHtml(r.id)}</td>
+            <td${r.title ? '' : ' class="blank"'}>${r.title ? escHtml(r.title) : '(blank — title not approved)'}</td>
+            <td>${escHtml(r.custom_label_0)}</td>
+            <td>${escHtml(r.custom_label_1)}</td>
+            <td>${escHtml(r.custom_label_2)}</td>
+            <td${r.custom_label_3 ? '' : ' class="blank"'}>${r.custom_label_3 ? escHtml(r.custom_label_3) : '(blank — falls back to margin feed)'}</td>
+          </tr>`).join('')
+        : '<tr><td colspan="6" class="blank">No variants in feed</td></tr>';
+      detail.innerHTML = `<td colspan="12">
+        <table class="fs-sub">
+          <thead><tr><th>id</th><th>title</th><th>custom_label_0</th><th>custom_label_1</th><th>custom_label_2</th><th>custom_label_3</th></tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </td>`;
+      tr.after(detail);
+      exp.textContent = '▾';
+    } catch (err) {
+      exp.textContent = '▸';
+      setStatus(err.message, true);
+    }
   }
 
   // ── Update All (bulk save of edited rows) ─────────────────────
