@@ -87,6 +87,7 @@
     const rows = await api('/api/google-feed/products?' + params.toString());
     if (!rows.length) {
       rowsEl.innerHTML = '<tr><td colspan="11" style="text-align:center;color:#94a3b8;padding:24px">No products — click Run Feed Sync to pull from Shopify</td></tr>';
+      refreshUpdateAll();
       return;
     }
     rowsEl.innerHTML = rows.map((r) => {
@@ -118,7 +119,12 @@
       const btn = tr.querySelector('.fs-approve-btn');
       const input = tr.querySelector('.fs-title-input');
       if (!btn) return;
-      input.addEventListener('input', () => { btn.disabled = !input.value.trim(); });
+      input.dataset.init = input.value;
+      input.addEventListener('input', () => {
+        btn.disabled = !input.value.trim();
+        tr.dataset.dirty = input.value.trim() && input.value !== input.dataset.init ? '1' : '';
+        refreshUpdateAll();
+      });
       btn.addEventListener('click', async () => {
         btn.disabled = true;
         try {
@@ -130,6 +136,9 @@
           tr.querySelector('.fs-chip.pending, .fs-chip.approved')?.replaceWith(
             Object.assign(document.createElement('span'), { className: 'fs-chip approved', textContent: 'approved' }));
           btn.textContent = 'Update';
+          input.dataset.init = input.value;
+          tr.dataset.dirty = '';
+          refreshUpdateAll();
           setStatus('Title approved');
         } catch (err) {
           setStatus(err.message, true);
@@ -138,7 +147,46 @@
         }
       });
     });
+    refreshUpdateAll();
   }
+
+  // ── Update All (bulk save of edited rows) ─────────────────────
+  const btnUpdateAll = document.getElementById('btnUpdateAll');
+
+  function dirtyRows() {
+    return [...rowsEl.querySelectorAll('tr[data-dirty="1"]')];
+  }
+
+  function refreshUpdateAll() {
+    const n = dirtyRows().length;
+    btnUpdateAll.disabled = n === 0;
+    btnUpdateAll.textContent = `Update All (${n})`;
+  }
+
+  btnUpdateAll.addEventListener('click', async () => {
+    const rows = dirtyRows();
+    if (!rows.length) return;
+    if (!confirm(`Save and approve ${rows.length} edited title${rows.length > 1 ? 's' : ''}?`)) return;
+    btnUpdateAll.disabled = true;
+    setStatus(`Saving ${rows.length} titles…`);
+    try {
+      const items = rows.map((tr) => ({
+        product_id: tr.dataset.pid,
+        title_edited: tr.querySelector('.fs-title-input').value.trim(),
+      }));
+      const out = await api('/api/google-feed/bulk-titles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items }),
+      });
+      setStatus(`Updated and approved ${out.updated} titles`);
+      await loadStatus();
+      await loadProducts();
+    } catch (err) {
+      setStatus(err.message, true);
+      refreshUpdateAll();
+    }
+  });
 
   // ── Actions ───────────────────────────────────────────────────
   document.getElementById('btnSync').addEventListener('click', async () => {

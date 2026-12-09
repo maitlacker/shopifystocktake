@@ -5743,6 +5743,28 @@ app.post('/api/google-feed/products/:id/title', requireBi, async (req, res) => {
   }
 });
 
+// POST /api/google-feed/bulk-titles (restricted) — save + approve many edited titles at once
+app.post('/api/google-feed/bulk-titles', requireBi, async (req, res) => {
+  try {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (!items.length) return res.status(400).json({ error: 'No items supplied' });
+    if (items.length > 600) return res.status(400).json({ error: 'Too many items' });
+    let updated = 0;
+    for (const it of items) {
+      if (!it.product_id || !String(it.title_edited || '').trim()) continue;
+      const { rowCount } = await pool.query(
+        `UPDATE google_feed_products
+         SET title_edited = $2, title_approved = TRUE, updated_at = NOW()
+         WHERE product_id = $1`,
+        [it.product_id, String(it.title_edited).trim().slice(0, 150)]);
+      updated += rowCount;
+    }
+    res.json({ ok: true, updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /api/google-feed/approve-all (restricted) — approve every pending AI title
 app.post('/api/google-feed/approve-all', requireBi, async (req, res) => {
   try {
