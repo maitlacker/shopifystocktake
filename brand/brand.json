@@ -1,0 +1,19 @@
+{
+  "name": "The Self Styler",
+  "logo": {
+    "file": "brand/logo.png",
+    "description": "Letter-spaced wordmark, dark charcoal on transparent (1313x250 RGBA). Dark logo — use on light canvases only.",
+    "source": "theselfstyler.com Shopify CDN, fetched 2026-12-09"
+  },
+  "colors": {
+    "canvas": "#FFFFFF",
+    "canvasSoft": "#F7F1E8",
+    "ink": "#383E3D",
+    "note": "Brand is minimal monochrome: white/cream canvases, charcoal type. Product photography carries the colour."
+  },
+  "seasonalAccents": {
+    "note": "Campaign-level only, never defaults. Confirmed seasonal by owner 2026-12-09.",
+    "xmas2026": { "accent": "#AB291B", "text": "#F7F1E8" }
+  },
+  "font": "Montserrat"
+}
