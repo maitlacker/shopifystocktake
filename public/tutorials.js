@@ -74,7 +74,7 @@
       tut = await api(`/api/tutorials/${id}`);
       idx = 0;
       $('listView').style.display = 'none';
-      $('player').style.display = '';
+      $('player').style.display = 'block';
       $('plTitle').textContent = tut.title;
       $('admStep').style.display = tut.isAdmin ? 'block' : 'none';
       $('btnPublish').textContent = tut.published ? 'Unpublish' : 'Publish';
@@ -86,7 +86,7 @@
   function closePlayer() {
     speechSynthesis?.cancel?.();
     $('player').style.display = 'none';
-    $('listView').style.display = '';
+    $('listView').style.display = 'block';
     tut = null;
     loadList().catch(() => {});
   }
