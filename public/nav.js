@@ -70,6 +70,7 @@
         { label: 'Leave Calendar', href: '/leave-calendar.html' },
         { label: 'Leave Request',  href: '/leave-request.html' },
         { label: 'My Documents',   href: '/my-documents.html' },
+        { label: 'Tutorials',      href: '/tutorials.html' },
       ],
     },
     {

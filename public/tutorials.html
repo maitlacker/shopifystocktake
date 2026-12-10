@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tutorials – The Self Styler WMS</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <style>
+    #tutStatus { font-size: 0.88rem; color: #475569; min-height: 1.2em; margin-bottom: 12px; }
+    #tutStatus.is-error { color: #b91c1c; }
+
+    /* ── List view ── */
+    .tut-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+    .tut-card {
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 12px;
+      padding: 18px; cursor: pointer; transition: box-shadow 0.15s;
+    }
+    .tut-card:hover { box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08); }
+    .tut-card h3 { margin: 0 0 6px; font-size: 1.02rem; color: #1a1a2e; }
+    .tut-card p { margin: 0 0 10px; font-size: 0.84rem; color: #64748b; }
+    .tut-meta { font-size: 0.75rem; color: #94a3b8; }
+    .tut-draft {
+      display: inline-block; padding: 2px 9px; border-radius: 999px;
+      font-size: 0.7rem; font-weight: 700; background: #fef3c7; color: #b45309; margin-left: 8px;
+    }
+
+    /* ── Player ── */
+    #player { display: none; max-width: 980px; margin: 0 auto; }
+    .pl-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+    .pl-top h2 { margin: 0; font-size: 1.15rem; flex: 1; }
+    .pl-progress { height: 6px; background: #e2e8f0; border-radius: 3px; margin-bottom: 14px; overflow: hidden; }
+    .pl-progress > div { height: 100%; background: #4f46e5; border-radius: 3px; transition: width 0.25s; }
+    .pl-stage {
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden;
+    }
+    .pl-img-wrap { background: #0f172a; text-align: center; min-height: 200px; }
+    .pl-img-wrap img { max-width: 100%; max-height: 62vh; display: inline-block; }
+    .pl-caption { padding: 16px 20px 20px; }
+    .pl-caption h3 { margin: 0 0 6px; font-size: 1rem; color: #1a1a2e; }
+    .pl-caption p { margin: 0; font-size: 0.92rem; color: #334155; line-height: 1.55; white-space: pre-wrap; }
+    .pl-nav { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+    .pl-count { font-size: 0.85rem; color: #64748b; min-width: 90px; text-align: center; }
+    .pl-btn {
+      padding: 10px 20px; font-size: 0.92rem; border: none; border-radius: 9px;
+      background: #4f46e5; color: #fff; cursor: pointer; font-weight: 600;
+      touch-action: manipulation;
+    }
+    .pl-btn:disabled { background: #cbd5e1; cursor: default; }
+    .pl-btn.ghost { background: #fff; color: #334155; border: 2px solid #e2e8f0; }
+    .pl-spacer { flex: 1; }
+
+    /* ── Admin tools ── */
+    .adm { display: none; margin-top: 18px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 12px; padding: 14px; }
+    .adm h4 { margin: 0 0 10px; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; }
+    .adm .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+    .adm input[type=text], .adm textarea {
+      width: 100%; padding: 8px 10px; font-size: 0.88rem;
+      border: 1.5px solid #e2e8f0; border-radius: 8px; outline: none; box-sizing: border-box;
+    }
+    .adm textarea { min-height: 70px; resize: vertical; }
+    .adm .mini {
+      padding: 7px 12px; font-size: 0.8rem; border: none; border-radius: 7px;
+      background: #334155; color: #fff; cursor: pointer;
+    }
+    .adm .mini.danger { background: #b91c1c; }
+    .adm .mini.good { background: #059669; }
+  </style>
+</head>
+<body>
+  <header></header>
+  <main class="container">
+    <div id="listView">
+      <h1>Tutorials</h1>
+      <p class="subtitle">Step-by-step guides for the WMS. Tap a tutorial to start.</p>
+      <div id="tutStatus"></div>
+      <div class="adm" id="admCreate">
+        <h4>Admin — new tutorial</h4>
+        <div class="row"><input type="text" id="newTitle" placeholder="Tutorial title" /></div>
+        <div class="row"><input type="text" id="newDesc" placeholder="Short description" /></div>
+        <button class="mini good" id="btnCreate">Create draft</button>
+      </div>
+      <div class="tut-grid" id="tutGrid"></div>
+    </div>
+
+    <div id="player">
+      <div class="pl-top">
+        <button class="pl-btn ghost" id="btnBack">← All tutorials</button>
+        <h2 id="plTitle"></h2>
+        <button class="pl-btn ghost" id="btnSpeak" title="Read this step aloud">🔊 Read aloud</button>
+      </div>
+      <div class="pl-progress"><div id="plBar" style="width:0%"></div></div>
+      <div class="pl-stage">
+        <div class="pl-img-wrap" id="plImgWrap"><img id="plImg" alt="" /></div>
+        <div class="pl-caption">
+          <h3 id="plStepTitle"></h3>
+          <p id="plStepBody"></p>
+        </div>
+      </div>
+      <div class="pl-nav">
+        <button class="pl-btn ghost" id="btnPrev">← Back</button>
+        <div class="pl-count" id="plCount"></div>
+        <button class="pl-btn" id="btnNext">Next →</button>
+        <div class="pl-spacer"></div>
+      </div>
+
+      <div class="adm" id="admStep">
+        <h4>Admin — edit this step</h4>
+        <div class="row"><input type="text" id="edStepTitle" placeholder="Step title" /></div>
+        <div class="row"><textarea id="edStepBody" placeholder="Step instructions"></textarea></div>
+        <div class="row">
+          <button class="mini good" id="btnSaveStep">Save step</button>
+          <button class="mini" id="btnStepLeft">◀ Move earlier</button>
+          <button class="mini" id="btnStepRight">Move later ▶</button>
+          <label class="mini" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+            Replace image <input type="file" id="fileReplace" accept="image/*" style="display:none" />
+          </label>
+          <button class="mini danger" id="btnDelStep">Delete step</button>
+        </div>
+        <h4 style="margin-top:14px">Admin — tutorial</h4>
+        <div class="row">
+          <label class="mini good" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+            Add step from image <input type="file" id="fileAdd" accept="image/*" style="display:none" />
+          </label>
+          <button class="mini" id="btnPublish"></button>
+          <button class="mini danger" id="btnDelTutorial">Delete tutorial</button>
+        </div>
+      </div>
+    </div>
+  </main>
+  <script src="tutorials.js"></script>
+  <script src="nav.js"></script>
+</body>
+</html>

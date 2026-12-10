@@ -1640,6 +1640,27 @@ async function initDb() {
       updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_gfv_product ON google_feed_variants(product_id);
+
+    -- Tutorials: step-by-step in-app guides (screenshots stored in DB — Railway disk is ephemeral)
+    CREATE TABLE IF NOT EXISTS tutorials (
+      id          SERIAL PRIMARY KEY,
+      title       TEXT NOT NULL,
+      description TEXT,
+      published   BOOLEAN NOT NULL DEFAULT FALSE,
+      created_by  TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS tutorial_steps (
+      id           SERIAL PRIMARY KEY,
+      tutorial_id  INT NOT NULL REFERENCES tutorials(id) ON DELETE CASCADE,
+      position     INT NOT NULL DEFAULT 0,
+      title        TEXT,
+      body         TEXT,
+      image_base64 TEXT,
+      updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_tutsteps_tutorial ON tutorial_steps(tutorial_id, position);
   `);
 }
 

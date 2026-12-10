@@ -5793,6 +5793,138 @@ app.post('/api/google-feed/approve-all', requireBi, async (req, res) => {
   }
 });
 
+// ── Tutorials (in-app step-by-step guides) ─────────────────────────
+
+// GET /api/tutorials — list (all staff see published; admins also see drafts)
+app.get('/api/tutorials', async (req, res) => {
+  try {
+    const isAdmin = BI_ALLOWED_EMAILS.includes(req.user?.email);
+    const { rows } = await pool.query(
+      `SELECT t.id, t.title, t.description, t.published, t.updated_at,
+              COUNT(s.id)::int AS step_count
+       FROM tutorials t
+       LEFT JOIN tutorial_steps s ON s.tutorial_id = t.id
+       ${isAdmin ? '' : 'WHERE t.published'}
+       GROUP BY t.id
+       ORDER BY t.title`);
+    res.json({ tutorials: rows, isAdmin });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/tutorials/:id — tutorial with all steps (images included)
+app.get('/api/tutorials/:id', async (req, res) => {
+  try {
+    const isAdmin = BI_ALLOWED_EMAILS.includes(req.user?.email);
+    const { rows } = await pool.query(`SELECT * FROM tutorials WHERE id = $1`, [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Tutorial not found' });
+    if (!rows[0].published && !isAdmin) return res.status(404).json({ error: 'Tutorial not found' });
+    const { rows: steps } = await pool.query(
+      `SELECT id, position, title, body, image_base64
+       FROM tutorial_steps WHERE tutorial_id = $1 ORDER BY position, id`, [req.params.id]);
+    res.json({ ...rows[0], steps, isAdmin });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/tutorials (restricted) — create {title, description}
+app.post('/api/tutorials', requireBi, async (req, res) => {
+  try {
+    const { title, description } = req.body || {};
+    if (!title) return res.status(400).json({ error: 'title required' });
+    const { rows } = await pool.query(
+      `INSERT INTO tutorials (title, description, created_by) VALUES ($1,$2,$3) RETURNING *`,
+      [title, description || null, req.user?.email || null]);
+    res.json(rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/tutorials/:id/update (restricted) — title/description/published
+app.post('/api/tutorials/:id/update', requireBi, async (req, res) => {
+  try {
+    const { title, description, published } = req.body || {};
+    const { rowCount } = await pool.query(
+      `UPDATE tutorials SET
+         title = COALESCE($2, title),
+         description = COALESCE($3, description),
+         published = COALESCE($4, published),
+         updated_at = NOW()
+       WHERE id = $1`,
+      [req.params.id, title ?? null, description ?? null,
+       typeof published === 'boolean' ? published : null]);
+    if (!rowCount) return res.status(404).json({ error: 'Tutorial not found' });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/tutorials/:id/delete (restricted)
+app.post('/api/tutorials/:id/delete', requireBi, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM tutorials WHERE id = $1`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/tutorials/:id/steps (restricted) — add step {title, body, image_base64, position?}
+app.post('/api/tutorials/:id/steps', requireBi, async (req, res) => {
+  try {
+    const { title, body, image_base64, position } = req.body || {};
+    let pos = position;
+    if (pos == null) {
+      const { rows } = await pool.query(
+        `SELECT COALESCE(MAX(position), 0) + 1 AS next FROM tutorial_steps WHERE tutorial_id = $1`,
+        [req.params.id]);
+      pos = rows[0].next;
+    }
+    const { rows } = await pool.query(
+      `INSERT INTO tutorial_steps (tutorial_id, position, title, body, image_base64)
+       VALUES ($1,$2,$3,$4,$5) RETURNING id, position`,
+      [req.params.id, pos, title || null, body || null, image_base64 || null]);
+    await pool.query(`UPDATE tutorials SET updated_at = NOW() WHERE id = $1`, [req.params.id]);
+    res.json(rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/tutorials/steps/:id/update (restricted) — title/body/image/position
+app.post('/api/tutorials/steps/:id/update', requireBi, async (req, res) => {
+  try {
+    const { title, body, image_base64, position } = req.body || {};
+    const { rowCount } = await pool.query(
+      `UPDATE tutorial_steps SET
+         title = COALESCE($2, title),
+         body = COALESCE($3, body),
+         image_base64 = COALESCE($4, image_base64),
+         position = COALESCE($5, position),
+         updated_at = NOW()
+       WHERE id = $1`,
+      [req.params.id, title ?? null, body ?? null, image_base64 ?? null, position ?? null]);
+    if (!rowCount) return res.status(404).json({ error: 'Step not found' });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/tutorials/steps/:id/delete (restricted)
+app.post('/api/tutorials/steps/:id/delete', requireBi, async (req, res) => {
+  try {
+    await pool.query(`DELETE FROM tutorial_steps WHERE id = $1`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ── Home Dashboard ────────────────────────────────────────────────
 
 // GET /api/home/kpis — lightweight KPI summary for the home page (all authenticated users)
