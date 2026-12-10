@@ -185,6 +185,12 @@
         if (allowed.includes(user.email)) el.style.display = '';
       });
 
+      // Admin-only: floating "Tutorial capture" widget — snapshots the current
+      // page (self-hosted html2canvas) into a tutorial step via /api/tutorials
+      if (ADMIN_ONLY.includes(user.email) && !window.location.pathname.endsWith('/tutorials.html')) {
+        initTutorialCapture();
+      }
+
       // Site-wide banner when the user has documents awaiting sign-off
       if (!window.location.pathname.endsWith('/my-documents.html')) {
         fetch('/api/staff-docs/pending-count')
@@ -254,4 +260,89 @@
       d.querySelector('.nav-btn').setAttribute('aria-expanded', 'false');
     });
   });
+
+  // ── Tutorial capture widget (admins only) ─────────────────────────
+  function initTutorialCapture() {
+    const wrap = document.createElement('div');
+    wrap.id = 'tutcap';
+    wrap.innerHTML = `
+      <button id="tutcap-btn" title="Capture this page into a tutorial"
+        style="position:fixed;bottom:18px;right:18px;z-index:9000;width:46px;height:46px;border-radius:50%;
+               border:none;background:#334155;color:#fff;font-size:1.2rem;cursor:pointer;
+               box-shadow:0 4px 12px rgba(15,23,42,.25);">📸</button>
+      <div id="tutcap-panel"
+        style="display:none;position:fixed;bottom:74px;right:18px;z-index:9000;width:300px;background:#fff;
+               border:1px solid #e2e8f0;border-radius:12px;padding:14px;box-shadow:0 8px 24px rgba(15,23,42,.18);
+               font-size:0.85rem;color:#334155;">
+        <div style="font-weight:700;margin-bottom:8px;">Capture into tutorial</div>
+        <select id="tutcap-tut" style="width:100%;padding:7px;border:1.5px solid #e2e8f0;border-radius:7px;margin-bottom:6px;"></select>
+        <input id="tutcap-title" type="text" placeholder="Step title"
+          style="width:100%;box-sizing:border-box;padding:7px;border:1.5px solid #e2e8f0;border-radius:7px;margin-bottom:6px;">
+        <textarea id="tutcap-body" placeholder="Step instructions" rows="3"
+          style="width:100%;box-sizing:border-box;padding:7px;border:1.5px solid #e2e8f0;border-radius:7px;margin-bottom:8px;resize:vertical;"></textarea>
+        <button id="tutcap-go"
+          style="width:100%;padding:9px;border:none;border-radius:8px;background:#059669;color:#fff;font-weight:700;cursor:pointer;">
+          Capture page as step</button>
+        <div id="tutcap-msg" style="min-height:1.1em;margin-top:6px;font-size:0.78rem;color:#64748b;"></div>
+      </div>`;
+    document.body.appendChild(wrap);
+
+    const panel = document.getElementById('tutcap-panel');
+    const btn   = document.getElementById('tutcap-btn');
+    const msg   = document.getElementById('tutcap-msg');
+
+    btn.addEventListener('click', async () => {
+      const open = panel.style.display !== 'none';
+      panel.style.display = open ? 'none' : 'block';
+      if (!open) {
+        try {
+          const { tutorials } = await fetch('/api/tutorials').then((r) => r.json());
+          const sel = document.getElementById('tutcap-tut');
+          sel.innerHTML = tutorials.map((t) =>
+            `<option value="${t.id}">${t.title.replace(/</g, '&lt;')}${t.published ? '' : ' (draft)'}</option>`).join('')
+            || '<option value="">No tutorials — create one on the Tutorials page</option>';
+        } catch { msg.textContent = 'Could not load tutorials'; }
+      }
+    });
+
+    document.getElementById('tutcap-go').addEventListener('click', async () => {
+      const tutId = document.getElementById('tutcap-tut').value;
+      if (!tutId) { msg.textContent = 'Pick a tutorial first'; return; }
+      msg.textContent = 'Capturing…';
+      try {
+        if (!window.html2canvas) {
+          await new Promise((res, rej) => {
+            const s = document.createElement('script');
+            s.src = '/html2canvas.min.js';
+            s.onload = res; s.onerror = () => rej(new Error('html2canvas failed to load'));
+            document.head.appendChild(s);
+          });
+        }
+        wrap.style.display = 'none'; // keep the widget out of the screenshot
+        await new Promise((r) => setTimeout(r, 120));
+        const canvas = await window.html2canvas(document.body, {
+          useCORS: true,
+          windowWidth: document.documentElement.clientWidth,
+        });
+        wrap.style.display = '';
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        const out = await fetch(`/api/tutorials/${tutId}/steps`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: document.getElementById('tutcap-title').value.trim() || null,
+            body: document.getElementById('tutcap-body').value.trim() || null,
+            image_base64: dataUrl,
+          }),
+        }).then((r) => r.json());
+        if (out.error) throw new Error(out.error);
+        msg.textContent = `✓ Saved as step ${out.position}`;
+        document.getElementById('tutcap-title').value = '';
+        document.getElementById('tutcap-body').value = '';
+      } catch (err) {
+        wrap.style.display = '';
+        msg.textContent = 'Failed: ' + err.message;
+      }
+    });
+  }
 })();

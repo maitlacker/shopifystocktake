@@ -39,7 +39,7 @@
     const data = await api('/api/tutorials');
     isAdmin = !!data.isAdmin;
     document.querySelectorAll('#admCreate').forEach((el) => {
-      el.style.display = isAdmin ? '' : 'none';
+      el.style.display = isAdmin ? 'block' : 'none';
     });
     const grid = $('tutGrid');
     if (!data.tutorials.length) {
@@ -76,7 +76,7 @@
       $('listView').style.display = 'none';
       $('player').style.display = '';
       $('plTitle').textContent = tut.title;
-      $('admStep').style.display = tut.isAdmin ? '' : 'none';
+      $('admStep').style.display = tut.isAdmin ? 'block' : 'none';
       $('btnPublish').textContent = tut.published ? 'Unpublish' : 'Publish';
       renderStep();
       window.scrollTo(0, 0);
